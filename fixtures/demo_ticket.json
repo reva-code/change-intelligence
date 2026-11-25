@@ -1,0 +1,8 @@
+{
+  "type": "User Story",
+  "title": "Allow customers to pause a subscription with an automatic resume date",
+  "priority": 2,
+  "tags": ["subscription-engine", "product-inventory", "change-intel-demo"],
+  "description": "Customers on monthly OTT plans want to pause their subscription (for example while travelling) instead of cancelling it and signing up again.\n\nA paused subscription must not accrue usage and must become active again on its resume date. Customer care needs to see why and until when a subscription is paused. The customer should get an SMS when their subscription is paused.\n\nIn the subscription engine a subscription is a TMF637 Product in product-inventory-service.",
+  "acceptance_criteria": "- An active subscription can be paused through the Product Inventory API with a resume date 1 to 90 days in the future and an optional reason.\n- Pausing records a status-history entry with the reason and the resume date.\n- A paused subscription cannot be paused again; cancelled, terminated or pending subscriptions cannot be paused (HTTP 422 with a TMF error body).\n- Usage submitted for a paused subscription is rejected by the Product Usage service.\n- While paused, the product representation shows the resume date.\n- A ProductStateChangeEvent is published when a subscription is paused.\n- The customer receives an SMS through the Communication service."
+}

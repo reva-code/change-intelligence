@@ -1,0 +1,369 @@
+"""HTTP API for the Change Intelligence service (consumed by the Backstage backend plugin)."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import threading
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+
+from .azure import AzureAuthError, AzureBoards, FixtureBoards
+from .github import GitHubRepo
+from .impact import Seed, analyze, coverage, _testable
+from .implement import Implementation
+from .indexer import Indexer
+from .llm import ClaudeCLI
+from .pipeline import Pipeline, run_graph
+from .retrieval import Index
+from .store import Store
+from .testrunner import run_module_tests
+
+
+class Settings:
+    def __init__(self):
+        root = Path(__file__).resolve().parent.parent
+        self.data = Path(os.environ.get("CI_DATA_DIR", root / "data"))
+        self.repo_url = os.environ.get("CI_REPO_URL", "https://github.com/reva-code/subscription-engine")
+        self.branch = os.environ.get("CI_REPO_BRANCH", "main")
+        self.ado_org = os.environ.get("AZURE_DEVOPS_ORG", "https://dev.azure.com/neha229303374")
+        self.ado_project = os.environ.get("AZURE_DEVOPS_PROJECT", "subscription-engine")
+        self.boards = os.environ.get("CI_BOARDS", "azure")
+        self.fixture = Path(os.environ.get("CI_BOARDS_FIXTURE", root / "fixtures" / "work_items.json"))
+        self.token = os.environ.get("CI_SERVICE_TOKEN")
+
+
+class Context:
+    def __init__(self, s: Settings, llm=None, boards=None):
+        self.s = s
+        self.store = Store(s.data / "changeintel.db")
+        self.repo = GitHubRepo(s.repo_url, s.data / "repos", s.branch)
+        self.indexer = Indexer(self.store, self.repo)
+        self.boards = boards or (FixtureBoards(s.fixture) if s.boards == "fixture" else AzureBoards(s.ado_org, s.ado_project))
+        self.pipeline = Pipeline(self.store, llm or ClaudeCLI(), self.boards, self.repo.path, self.repo.slug,
+                                 blob_url=self.blob)
+        from .publish import Publisher
+        self.implementation = Implementation(self.store, self.repo.path, s.data / "worktrees", indexer=self.indexer,
+                                             publisher=Publisher(self.repo.slug, s.branch), boards=self.boards,
+                                             repo_url=self.repo.url)
+        self.baseline_jobs: dict[str, str] = {}
+        self._index_lock = threading.Lock()
+        self._search: tuple[int, Index] | None = None
+
+    def blob(self, path, line=None):
+        return self.repo.blob_url(path, (self.store.latest_snapshot(self.repo.slug) or {}).get("commit_sha"), line)
+
+    def search_index(self) -> Index:
+        g = self.store.load_graph()
+        if self._search is None or self._search[0] != id(g):
+            self._search = (id(g), Index(g))
+        return self._search[1]
+
+
+class SeedIn(BaseModel):
+    node_id: str
+    change: str = "modify"
+
+
+class ImpactIn(BaseModel):
+    seeds: list[SeedIn]
+
+
+class DecisionIn(BaseModel):
+    gate: str = "analysis"
+    decision: str
+    comment: str | None = None
+    actor: str | None = None
+    post_to_ticket: bool = False
+
+
+class ImplementIn(BaseModel):
+    actor: str | None = None
+
+
+class ContinueIn(BaseModel):
+    actor: str | None = None
+    instructions: str
+
+
+class BaselineIn(BaseModel):
+    modules: list[str]
+
+
+class IndexIn(BaseModel):
+    force_full: bool = False
+    sync: bool = True
+
+
+def create_app(ctx: Context | None = None) -> FastAPI:
+    ctx = ctx or Context(Settings())
+    app = FastAPI(title="Change Intelligence", version="0.1.0")
+    app.state.ctx = ctx
+
+    def auth(x_ci_token: str | None = Header(default=None)):
+        if ctx.s.token and x_ci_token != ctx.s.token:
+            raise HTTPException(401, "bad service token")
+
+    def node_or_404(nid: str):
+        g = ctx.store.load_graph()
+        if nid not in g.nodes:
+            raise HTTPException(404, f"node {nid} not found")
+        return g, g.nodes[nid]
+
+    @app.get("/health")
+    def health():
+        snap = ctx.store.latest_snapshot(ctx.repo.slug)
+        return {"ok": True, "indexed": snap is not None, "commit": snap and snap["commit_sha"],
+                "boards": type(ctx.boards).__name__}
+
+    # ── repository ─────────────────────────────────────────────
+    @app.post("/index", dependencies=[Depends(auth)])
+    def index(body: IndexIn):
+        with ctx._index_lock:
+            if body.sync:
+                ctx.repo.sync()
+            return ctx.indexer.index(force_full=body.force_full)
+
+    @app.get("/repo", dependencies=[Depends(auth)])
+    def repo():
+        g = ctx.store.load_graph()
+        snap = ctx.store.latest_snapshot(ctx.repo.slug)
+        if not snap:
+            raise HTTPException(409, "repository not indexed yet; POST /index")
+        rnode = next(n for n in g.nodes.values() if n.kind == "repository")
+        modules = []
+        cov = defaultdict(Counter)
+        for nid, n in g.nodes.items():
+            if n.kind == "method" and _testable(g, nid) and n.attrs.get("visibility") in ("public", "package"):
+                cov[n.module][coverage(g, nid)["status"]] += 1
+        base = {b["module"]: b for b in ctx.store.baselines()}
+        for n in sorted((n for n in g.nodes.values() if n.kind == "module"), key=lambda n: n.name):
+            modules.append({**n.to_dict(), "coverage": dict(cov.get(n.name, {})),
+                            "baseline": base.get(n.name, {}).get("summary"),
+                            "url": f"{ctx.repo.url}/tree/{ctx.repo.branch}/{n.name}"})
+        mod_edges = [e.to_dict() for e in g.edges.values() if e.kind in ("DEPENDS_ON", "CALLS_SERVICE")
+                     and e.src.startswith("module:") and e.dst.startswith("module:")]
+        commits = sorted((n for n in g.nodes.values() if n.kind == "commit"), key=lambda n: n.attrs["date"], reverse=True)[:20]
+        contract = [{"src": e.src, "src_name": g.nodes[e.src].name, "dst": e.dst, "dst_name": g.nodes[e.dst].name,
+                     "path": e.attrs.get("path"), "config_key": e.attrs.get("config_key"),
+                     "url": ctx.blob(g.nodes[e.src].file, g.nodes[e.src].line_start)}
+                    for e in g.edges.values() if e.kind == "HTTP_CALLS" and e.attrs.get("unmatched")]
+        ci = [n.to_dict() for n in g.nodes.values() if n.kind == "ci"]
+        externals = [n.to_dict() for n in g.nodes.values() if n.kind == "external"]
+        return {"repository": rnode.to_dict(), "slug": ctx.repo.slug, "url": ctx.repo.url, "snapshot": snap,
+                "modules": modules, "module_edges": mod_edges, "ci": ci, "externals": externals,
+                "recent_commits": [c.to_dict() for c in commits], "contract_warnings": contract,
+                "stats": g.stats(), "snapshots": ctx.store.snapshots(ctx.repo.slug, 10)}
+
+    @app.get("/snapshots/{sid}/changes", dependencies=[Depends(auth)])
+    def snapshot_changes(sid: int):
+        return ctx.store.snapshot_changes(sid)
+
+    # ── graph queries ──────────────────────────────────────────
+    @app.get("/graph/search", dependencies=[Depends(auth)])
+    def search(q: str, kinds: str | None = None, limit: int = 25):
+        g = ctx.store.load_graph()
+        ks = set(kinds.split(",")) if kinds else None
+        res = ctx.search_index().search([q], limit=limit, kinds=ks)
+        ql = q.lower()  # exact substring hits first (typing a class name should find it)
+        sub = [{"id": nid, "kind": n.kind, "name": n.name, "module": n.module, "score": 99}
+               for nid, n in g.nodes.items() if ql in n.name.lower() and (not ks or n.kind in ks)
+               and n.kind not in ("commit", "file", "package")][:limit]
+        seen, out = set(), []
+        for r in sub + res:
+            if r["id"] not in seen:
+                seen.add(r["id"])
+                out.append(r)
+        return out[:limit]
+
+    @app.get("/graph/node", dependencies=[Depends(auth)])
+    def node(id: str = Query(...)):
+        g, n = node_or_404(id)
+        group = lambda es, attr: {k: sorted([{"id": getattr(e, attr), "name": g.nodes[getattr(e, attr)].name,
+                                              "kind": g.nodes[getattr(e, attr)].kind, "derivation": e.derivation,
+                                              "confidence": e.confidence} for e in v], key=lambda x: x["name"])[:50]
+                                  for k, v in _by_kind(es).items()}
+        out_e = [e for e in g.out.get(id, []) if e.kind != "CONTAINS"]
+        in_e = [e for e in g.inc.get(id, []) if e.kind not in ("CONTAINS", "MODIFIES")]
+        children = [{"id": c, "name": g.nodes[c].name, "kind": g.nodes[c].kind, "line": g.nodes[c].line_start,
+                     "coverage": coverage(g, c)["status"] if g.nodes[c].kind == "method" else None}
+                    for c in g.children(id)]
+        commits = [{"id": e.src, "name": g.nodes[e.src].name, "date": g.nodes[e.src].attrs.get("date"),
+                    "url": g.nodes[e.src].attrs.get("url")} for e in g.inc.get(f"file:{n.file}", []) if e.kind == "MODIFIES"] if n.file else []
+        return {"node": n.to_dict(), "url": ctx.blob(n.file, n.line_start) if n.file else None,
+                "outgoing": group(out_e, "dst"), "incoming": group(in_e, "src"), "children": children[:200],
+                "ancestors": [{"id": a, "name": g.nodes[a].name, "kind": g.nodes[a].kind} for a in g.ancestors(id)],
+                "coverage": coverage(g, id) if n.kind in ("method", "class", "endpoint") else None,
+                "commits": sorted(commits, key=lambda c: c["date"] or "", reverse=True)[:8]}
+
+    @app.get("/graph/neighborhood", dependencies=[Depends(auth)])
+    def neighborhood(id: str = Query(...), include_contains: bool = True):
+        g, n = node_or_404(id)
+        ids = {id}
+        es = []
+        for e in g.out.get(id, []) + g.inc.get(id, []):
+            if e.kind in ("MODIFIES",) or (e.kind == "CONTAINS" and not include_contains):
+                continue
+            ids.update((e.src, e.dst))
+            es.append(e)
+        nodes = [{**g.nodes[i].to_dict(), "url": ctx.blob(g.nodes[i].file, g.nodes[i].line_start) if g.nodes[i].file else None}
+                 for i in ids]
+        return {"nodes": nodes[:300], "edges": [e.to_dict() for e in es][:600]}
+
+    @app.post("/impact", dependencies=[Depends(auth)])
+    def impact(body: ImpactIn):
+        g = ctx.store.load_graph()
+        missing = [s.node_id for s in body.seeds if s.node_id not in g.nodes]
+        if missing:
+            raise HTTPException(404, f"unknown nodes: {missing}")
+        res = analyze(g, [Seed(s.node_id, s.change) for s in body.seeds])
+        pseudo = {"ticket_id": "query", "impact": res, "scope": {"seeds": [s.model_dump() | {"reason": "query"} for s in body.seeds],
+                                                                  "additions": []}}
+        return {"impact": res, "graph": run_graph(g, pseudo, ctx.blob)}
+
+    # ── tickets & runs ─────────────────────────────────────────
+    @app.get("/tickets", dependencies=[Depends(auth)])
+    def tickets(top: int = 30):
+        try:
+            items = ctx.boards.list_items(top=top)
+        except AzureAuthError as e:
+            raise HTTPException(503, str(e))
+        runs = defaultdict(list)
+        for r in ctx.store.list_runs(200):
+            runs[r["ticket_id"]].append(r)
+        return [{**i, "runs": runs.get(str(i["id"]), [])[:3]} for i in items]
+
+    @app.get("/tickets/{tid}", dependencies=[Depends(auth)])
+    def ticket(tid: int):
+        try:
+            return ctx.boards.get(tid)
+        except AzureAuthError as e:
+            raise HTTPException(503, str(e))
+        except KeyError:
+            raise HTTPException(404, f"work item {tid} not found")
+
+    @app.post("/tickets/{tid}/runs", dependencies=[Depends(auth)])
+    def start_run(tid: int, fresh: bool = False):
+        if not ctx.store.latest_snapshot(ctx.repo.slug):
+            raise HTTPException(409, "repository not indexed yet")
+        return ctx.pipeline.start(tid, fresh=fresh)
+
+    @app.get("/runs", dependencies=[Depends(auth)])
+    def runs(limit: int = 50):
+        return ctx.store.list_runs(limit)
+
+    @app.get("/runs/{rid}", dependencies=[Depends(auth)])
+    def run(rid: str):
+        r = ctx.store.get_run(rid)
+        if not r:
+            raise HTTPException(404, "run not found")
+        r["approvals"] = ctx.store.approvals(rid)
+        return r
+
+    @app.get("/runs/{rid}/graph", dependencies=[Depends(auth)])
+    def run_graph_ep(rid: str):
+        r = ctx.store.get_run(rid)
+        if not r:
+            raise HTTPException(404, "run not found")
+        return run_graph(ctx.store.load_graph(), r, ctx.blob)
+
+    @app.get("/runs/{rid}/events", dependencies=[Depends(auth)])
+    def events(rid: str, after: int = 0):
+        return ctx.store.events(rid, after)
+
+    @app.get("/runs/{rid}/stream", dependencies=[Depends(auth)])
+    async def stream(rid: str, after: int = 0):
+        async def gen():
+            last, idle = after, 0
+            while idle < 600:
+                evs = ctx.store.events(rid, last)
+                for e in evs:
+                    last = e["id"]
+                    yield f"id: {e['id']}\nevent: run-event\ndata: {json.dumps(e, default=str)}\n\n"
+                r = ctx.store.get_run(rid)
+                if r and r["state"] != "running" and not evs:
+                    yield f"event: run-state\ndata: {json.dumps({'state': r['state']})}\n\n"
+                    return
+                idle = 0 if evs else idle + 1
+                await asyncio.sleep(0.5)
+        return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+    @app.post("/runs/{rid}/decision", dependencies=[Depends(auth)])
+    def decision(rid: str, body: DecisionIn):
+        if body.decision not in ("approved", "rejected"):
+            raise HTTPException(400, "decision must be approved or rejected")
+        try:
+            return ctx.pipeline.decide(rid, body.gate, body.decision, body.actor, body.comment, body.post_to_ticket)
+        except KeyError:
+            raise HTTPException(404, "run not found")
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+
+    @app.post("/runs/{rid}/implement", dependencies=[Depends(auth)])
+    def implement(rid: str, body: ImplementIn):
+        from .workspace import NotApproved
+        try:
+            return ctx.implementation.start(rid, body.actor)
+        except KeyError:
+            raise HTTPException(404, "run not found")
+        except NotApproved as e:
+            raise HTTPException(409, str(e))
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+
+    @app.post("/runs/{rid}/continue", dependencies=[Depends(auth)])
+    def continue_work(rid: str, body: ContinueIn):
+        from .workspace import NotApproved
+        try:
+            return ctx.implementation.continue_work(rid, body.actor, body.instructions)
+        except KeyError:
+            raise HTTPException(404, "run not found")
+        except (NotApproved, ValueError) as e:
+            raise HTTPException(409, str(e))
+
+    @app.post("/runs/{rid}/pull-request", dependencies=[Depends(auth)])
+    def pull_request(rid: str, body: ImplementIn):
+        from .workspace import NotApproved
+        try:
+            return ctx.implementation.create_pr(rid, body.actor)
+        except KeyError:
+            raise HTTPException(404, "run not found")
+        except (NotApproved, ValueError) as e:
+            raise HTTPException(409, str(e))
+        except RuntimeError as e:
+            raise HTTPException(502, str(e))
+
+    # ── tests ──────────────────────────────────────────────────
+    @app.get("/tests/baselines", dependencies=[Depends(auth)])
+    def baselines():
+        return {"baselines": ctx.store.baselines(), "jobs": ctx.baseline_jobs}
+
+    @app.post("/tests/baselines", dependencies=[Depends(auth)])
+    def run_baselines(body: BaselineIn):
+        g = ctx.store.load_graph()
+        bad = [m for m in body.modules if f"module:{m}" not in g.nodes]
+        if bad:
+            raise HTTPException(404, f"unknown modules {bad}")
+        sha = ctx.repo.head()
+
+        def job():
+            for m in body.modules:
+                ctx.baseline_jobs[m] = "running"
+                res = run_module_tests(ctx.repo.path, m)
+                ctx.store.save_baseline(sha, m, res["summary"], res["results"])
+                ctx.baseline_jobs[m] = "done"
+        threading.Thread(target=job, daemon=True).start()
+        return {"started": body.modules, "commit": sha}
+
+    return app
+
+
+def _by_kind(edges):
+    out = defaultdict(list)
+    for e in edges:
+        out[e.kind].append(e)
+    return out

@@ -1,0 +1,65 @@
+"""CLI: python -m changeintel {serve,index,baseline,create-demo-ticket,impact}"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="changeintel")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("serve"); s.add_argument("--host", default="127.0.0.1"); s.add_argument("--port", type=int, default=8790)
+    i = sub.add_parser("index"); i.add_argument("--full", action="store_true"); i.add_argument("--no-sync", action="store_true")
+    b = sub.add_parser("baseline"); b.add_argument("modules", nargs="+")
+    sub.add_parser("create-demo-ticket")
+    cat = sub.add_parser("catalog", help="write Backstage catalog entities generated from the graph"); cat.add_argument("out")
+    q = sub.add_parser("impact", help="what is affected if I change NODE?"); q.add_argument("query"); q.add_argument("--change", default="modify")
+    a = p.parse_args(argv)
+
+    from .api import Context, Settings, create_app
+    ctx = Context(Settings())
+    if a.cmd == "serve":
+        import uvicorn
+        uvicorn.run(create_app(ctx), host=a.host, port=a.port, log_level="info")
+    elif a.cmd == "index":
+        if not a.no_sync:
+            ctx.repo.sync()
+        r = ctx.indexer.index(force_full=a.full)
+        st = r["stats"]
+        print(json.dumps({k: st.get(k) for k in ("files", "parsed", "cached", "nodes", "edges", "delta", "duration_s")}
+                         | {"kind": r.get("kind"), "noop": r.get("noop", False), "commit": r["commit_sha"]}, indent=1))
+    elif a.cmd == "baseline":
+        from .testrunner import run_module_tests
+        sha = ctx.repo.head()
+        for m in a.modules:
+            res = run_module_tests(ctx.repo.path, m)
+            ctx.store.save_baseline(sha, m, res["summary"], res["results"])
+            print(m, json.dumps(res["summary"]))
+    elif a.cmd == "create-demo-ticket":
+        t = json.loads((Path(__file__).resolve().parent.parent / "fixtures" / "demo_ticket.json").read_text())
+        w = ctx.boards.create(t["type"], t["title"], t["description"], t["acceptance_criteria"], t["priority"], t["tags"])
+        print(json.dumps({"id": w["id"], "title": w["title"], "url": w["url"]}, indent=1))
+    elif a.cmd == "catalog":
+        from .catalog import write_catalog
+        print(write_catalog(ctx.store.load_graph(), ctx.repo, Path(a.out)))
+    elif a.cmd == "impact":
+        from .impact import Seed, analyze
+        g = ctx.store.load_graph()
+        hits = [n for n in g.nodes.values() if a.query in n.id] or [n for n in g.nodes.values() if a.query.lower() in n.name.lower()]
+        if not hits:
+            sys.exit(f"no node matches {a.query!r}")
+        n = sorted(hits, key=lambda n: len(n.id))[0]
+        r = analyze(g, [Seed(n.id, a.change)])
+        print(f"If you change {n.name} ({a.change}):  {json.dumps(r['counts'])}")
+        for c in r["components"][:25]:
+            print(f"  {c['level']:6} {c['name'][:60]:60} {c['module']}\n         {c['explanation'][:200]}")
+        for t in r["tests"]["update"] + r["tests"]["rerun"][:10]:
+            print("  test:", t["name"], "-", t["why"])
+        for m in r["tests"]["missing"][:10]:
+            print("  MISSING TEST:", m["name"], f"({m['coverage']})")
+
+
+if __name__ == "__main__":
+    main()
