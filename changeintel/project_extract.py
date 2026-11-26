@@ -134,13 +134,15 @@ def extract_workflow(source: bytes) -> dict:
     except yaml.YAMLError as e:
         return {"lang": "ci", "error": str(e)}
     on = doc.get("on", doc.get(True, {}))  # YAML 1.1 parses bare `on:` as True
-    steps = []
+    steps, java = [], []
     for job_name, job in (doc.get("jobs") or {}).items():
         for st in job.get("steps", []) or []:
             steps.append({"job": job_name, "name": st.get("name") or st.get("uses"), "run": st.get("run")})
+            if "setup-java" in str(st.get("uses", "")) and (st.get("with") or {}).get("java-version"):
+                java.append(str(st["with"]["java-version"]))
     runs = " ".join(s["run"] or "" for s in steps)
     return {"lang": "ci", "name": doc.get("name"), "triggers": on if isinstance(on, (dict, list)) else str(on),
-            "steps": steps, "runs_tests": bool(re.search(r"\b(test|verify)\b", runs))}
+            "steps": steps, "runs_tests": bool(re.search(r"\b(test|verify)\b", runs)), "java_versions": java}
 
 
 def extract_readme(source: bytes) -> dict:

@@ -50,6 +50,9 @@ class Context:
         self.implementation = Implementation(self.store, self.repo.path, s.data / "worktrees", indexer=self.indexer,
                                              publisher=Publisher(self.repo.slug, s.branch), boards=self.boards,
                                              repo_url=self.repo.url)
+        from .ci_status import ci_status
+        self.pipeline.ci_status_fn = lambda sha: ci_status(self.store, self.repo.slug, sha)
+        self.implementation.ci_status_fn = self.pipeline.ci_status_fn
         self.baseline_jobs: dict[str, str] = {}
         self._index_lock = threading.Lock()
         self._search: tuple[int, Index] | None = None

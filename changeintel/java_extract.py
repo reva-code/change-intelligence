@@ -12,7 +12,7 @@ from functools import lru_cache
 import tree_sitter_java as tsj
 from tree_sitter import Language, Node, Parser
 
-FACTS_VERSION = 4  # bump when the facts shape changes; invalidates the cache
+FACTS_VERSION = 5  # bump when the facts shape changes; invalidates the cache
 
 _LANG = Language(tsj.language())
 

@@ -73,7 +73,7 @@ ACTIVE_STATES = {"implementing", "testing", "repairing", "publishing"}
 
 
 def _default_runner(root: Path, module: str, tests: list[str] | None = None) -> dict:
-    return run_module_tests(root, module, tests)
+    return run_module_tests(root, module, tests, java_home=os.environ.get("CI_JAVA_HOME"))
 
 
 def _accepts_repair(fn) -> bool:
@@ -94,6 +94,7 @@ class Implementation:
         self.data_dir = data_dir or worktrees.parent
         self.compiler = None   # tests inject a fake compiler; default is the offline Maven test-compile
         self.indexer = indexer
+        self.ci_status_fn = None
         self.publisher, self.boards, self.repo_url = publisher, boards, repo_url
         if agent == "claude":
             self.agent = self._claude_agent
@@ -198,6 +199,24 @@ class Implementation:
     def step_baseline(self, run: dict, ws: ws_mod.Workspace) -> dict:
         self._stage(run, "baseline")
         modules = self.baseline_modules(run)
+        from .ci_status import ci_java_version, local_jdk
+        want = ci_java_version(self.store.load_graph())
+        home = local_jdk(want)
+        if home:
+            os.environ["CI_JAVA_HOME"] = home
+            run["implementation"]["jdk"] = {"ci": want, "local": home, "match": True}
+            self._event(run, "baseline", "tests", f"Using JDK {want}, the same version the repository's CI builds with")
+        elif want:
+            os.environ.pop("CI_JAVA_HOME", None)
+            run["implementation"]["jdk"] = {"ci": want, "local": None, "match": False}
+            self._event(run, "baseline", "warning", f"CI builds with JDK {want}, which is not installed here; tests run on "
+                        "the default JDK, so CI results can differ from these", {"ci_jdk": want})
+        base_ci = run.get("base_ci") or (self.ci_status_fn(ws.base_commit) if self.ci_status_fn else None)
+        if base_ci:
+            run["implementation"]["base_ci"] = base_ci
+            if base_ci.get("state") == "failure":
+                self._event(run, "baseline", "warning", "CI was already failing before this change: "
+                            f"{(base_ci.get('errors') or ['see CI'])[0][:200]}", base_ci)
         self._event(run, "baseline", "tests", f"Capturing the test baseline before any change: {', '.join(modules)}",
                     {"modules": modules})
         baseline = {}
@@ -424,8 +443,10 @@ class Implementation:
 
     # ── step 3: verification ───────────────────────────────────
     def _compile(self, root: Path, module: str) -> tuple[int, str]:
+        from .testrunner import java_env
         p = subprocess.run(["mvn", "-B", "-q", "-o", "-pl", module, "-am", "test-compile", "-Dmaven.test.skip=false",
-                            "-DskipTests=false"], cwd=root, capture_output=True, text=True, timeout=900)
+                            "-DskipTests=false"], cwd=root, capture_output=True, text=True, timeout=900,
+                           env=java_env(os.environ.get("CI_JAVA_HOME")))
         return p.returncode, p.stdout + p.stderr
 
     def step_testing(self, run: dict, ws: ws_mod.Workspace, label: str = "") -> dict:
@@ -656,7 +677,8 @@ class Implementation:
         cfg = cfg_dir / "mcp.json"
         cfg.write_text(json.dumps({"mcpServers": {"ci": {
             "command": sys.executable, "args": ["-I", str(Path(__file__).with_name("agent_tools.py"))],
-            "env": {"CI_DATA_DIR": str(self.data_dir), "CI_RUN_ID": run["id"], "PATH": os.environ.get("PATH", "")}}}}))
+            "env": {"CI_DATA_DIR": str(self.data_dir), "CI_RUN_ID": run["id"], "PATH": os.environ.get("PATH", ""),
+                    **({"CI_JAVA_HOME": os.environ["CI_JAVA_HOME"]} if os.environ.get("CI_JAVA_HOME") else {})}}}}))
         cmd = ["claude", "-p", "--model", AGENT_MODEL, "--tools", "", "--mcp-config", str(cfg), "--strict-mcp-config",
                "--allowedTools", ",".join(f"mcp__ci__{t}" for t in AGENT_TOOLS), "--no-session-persistence",
                "--output-format", "json", "--json-schema", json.dumps(AGENT_SCHEMA),

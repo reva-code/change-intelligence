@@ -150,6 +150,7 @@ class Pipeline:
         self.repo_root, self.repo_slug = repo_root, repo_slug
         self.blob_url = blob_url or (lambda path, line=None: None)
         self._threads: dict[str, threading.Thread] = {}
+        self.ci_status_fn = None   # sha -> CI status dict (set by the API context; tests leave it off)
 
     # ── public ─────────────────────────────────────────────────
     def _llm(self, run: dict, stage: str, system: str, prompt: str, schema: dict) -> tuple[dict, dict]:
@@ -432,7 +433,14 @@ class Pipeline:
 
         # 8. risk (deterministic)
         self._stage(run, "risk")
-        run["risk"] = risk_score(g, impact, plan, self.store.baselines())
+        base_ci = None
+        if self.ci_status_fn and run.get("snapshot"):
+            base_ci = self.ci_status_fn(run["snapshot"]["commit"])
+            run["base_ci"] = base_ci
+            if base_ci.get("state") == "failure":
+                self._event(run, "risk", "warning", "CI is already failing on the analysed commit ("
+                            f"{base_ci.get('source')}): {(base_ci.get('errors') or ['see CI'])[0][:200]}", base_ci)
+        run["risk"] = risk_score(g, impact, plan, self.store.baselines(), base_ci)
         self._event(run, "risk", "risk", f"Change risk {run['risk']['level']} ({run['risk']['score']}/100)",
                     {"reasons": run["risk"]["reasons"]})
         self._done(run, "risk")

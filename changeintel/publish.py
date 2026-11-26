@@ -104,6 +104,13 @@ def pr_body(run: dict, ticket_url: str | None) -> str:
         out.append(f"- Fixed as a side effect: {', '.join(final['fixed'][:10])}")
     out.append("- The pre-existing failures were already failing on `main` (matched by failure fingerprint); "
                "they are not caused by this change.")
+    base_ci = im.get("base_ci") or run.get("base_ci") or {}
+    if base_ci.get("state") == "failure":
+        out.append(f"- **CI note:** the repository's CI was already failing before this change ({base_ci.get('source')}): "
+                   f"`{(base_ci.get('errors') or ['see CI'])[0][:200]}`. A red CI check on this PR is expected until that is fixed.")
+    jdk = im.get("jdk") or {}
+    if jdk.get("ci") and not jdk.get("match"):
+        out.append(f"- Tests ran on a different JDK than CI (CI uses JDK {jdk['ci']}, not installed locally).")
     for r in final.get("inherited", []):
         out.append(f"- New test `{r['class'].split('.')[-1]}.{r['name']}` fails the same way as the already-broken tests in "
                    f"its class ({r['message'][:120]}); it will pass once that setup is fixed.")

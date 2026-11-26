@@ -18,7 +18,8 @@ def _factor(name: str, points: float, max_points: float, detail: str, evidence: 
             "evidence": evidence or [], "raw": raw}
 
 
-def score(g: Graph, impact: dict, plan: dict | None = None, baselines: list[dict] | None = None) -> dict:
+def score(g: Graph, impact: dict, plan: dict | None = None, baselines: list[dict] | None = None,
+          ci_status: dict | None = None) -> dict:
     c = impact["counts"]
     seeds = [s["node_id"] for s in impact["seeds"] if s["node_id"] in g.nodes]
     planned_files = sorted({f for step in (plan or {}).get("steps", []) for f in step.get("files", [])})
@@ -94,8 +95,11 @@ def score(g: Graph, impact: dict, plan: dict | None = None, baselines: list[dict
     ci_no_tests = repo is not None and (repo.attrs.get("tests_skipped_by_default") or not any(n.attrs.get("runs_tests") for n in ci))
     impacted_modules = {s["module"] for s in impact["services"]}
     red = [b for b in (baselines or []) if b["module"] in impacted_modules and b["summary"].get("failed", 0) + b["summary"].get("errors", 0) > 0]
-    pts = (5 if ci_no_tests else 0) + (5 if red else 0)
+    ci_red = (ci_status or {}).get("state") == "failure"
+    pts = (4 if ci_no_tests else 0) + (3 if red else 0) + (3 if ci_red else 0)
     detail = []
+    if ci_red:
+        detail.append(f"CI is already failing on the base commit: {(ci_status.get('errors') or ['see CI'])[0][:160]}")
     if ci_no_tests:
         detail.append("tests are skipped by default (root pom) so CI never runs them")
     for b in red:

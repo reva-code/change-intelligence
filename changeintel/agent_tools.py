@@ -40,7 +40,8 @@ class Tools:
         self.module = self.guard.module
         self.drift = sorted(self.guard.drift)
         self.baseline = run["implementation"]["baseline"]["modules"].get(self.module, {}).get("results", [])
-        self.runner = runner or (lambda root, module, tests: run_module_tests(root, module, tests))
+        self.runner = runner or (lambda root, module, tests: run_module_tests(root, module, tests,
+                                                                              java_home=os.environ.get("CI_JAVA_HOME")))
         self.compiler = compiler or self._mvn_compile
         self.calls = 0
 
@@ -144,8 +145,10 @@ class Tools:
         return f"OK: {'created' if not exists else 'updated'} {rel}{note}"
 
     def _mvn_compile(self, root: Path, module: str) -> tuple[int, str]:
+        from changeintel.testrunner import java_env
         p = subprocess.run(["mvn", "-B", "-q", "-o", "-pl", module, "-am", "test-compile", "-Dmaven.test.skip=false",
-                            "-DskipTests=false"], cwd=root, capture_output=True, text=True, timeout=900)
+                            "-DskipTests=false"], cwd=root, capture_output=True, text=True, timeout=900,
+                           env=java_env(os.environ.get("CI_JAVA_HOME")))
         return p.returncode, p.stdout + p.stderr
 
     def compile(self) -> str:

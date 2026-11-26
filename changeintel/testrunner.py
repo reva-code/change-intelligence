@@ -37,7 +37,15 @@ def fingerprint(r: dict) -> str | None:
     return hashlib.sha1(key.encode()).hexdigest()[:16]
 
 
-def run_module_tests(repo_root: Path, module: str, tests: list[str] | None = None, timeout: int = 900) -> dict:
+def java_env(java_home: str | None) -> dict | None:
+    import os
+    if not java_home:
+        return None
+    return {**os.environ, "JAVA_HOME": java_home, "PATH": f"{java_home}/bin:{os.environ.get('PATH', '')}"}
+
+
+def run_module_tests(repo_root: Path, module: str, tests: list[str] | None = None, timeout: int = 900,
+                     java_home: str | None = None) -> dict:
     reports = repo_root / module / "target" / "surefire-reports"
     if reports.exists():
         shutil.rmtree(reports)
@@ -47,7 +55,7 @@ def run_module_tests(repo_root: Path, module: str, tests: list[str] | None = Non
         cmd.append("-Dtest=" + ",".join(tests))
     t0 = time.time()
     try:
-        p = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, timeout=timeout, env=java_env(java_home))
         rc, out = p.returncode, p.stdout + p.stderr
     except subprocess.TimeoutExpired as e:
         rc, out = -1, f"timeout after {timeout}s\n{(e.stdout or b'')[-4000:]!r}"

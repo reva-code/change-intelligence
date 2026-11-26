@@ -708,7 +708,8 @@ class Linker:
                 continue
             ciid = f"ci:{path}"
             self.node(id=ciid, kind="ci", name=f.get("name") or path, file=path,
-                      attrs={"runs_tests": f.get("runs_tests"), "steps": [s["name"] for s in f.get("steps", [])],
+                      attrs={"runs_tests": f.get("runs_tests"), "java_versions": f.get("java_versions", []),
+                   "steps": [s["name"] for s in f.get("steps", [])],
                              "commands": [s["run"] for s in f.get("steps", []) if s.get("run")]})
             self.edge(self.repo_id, ciid, "CONTAINS", "ast", 1.0)
             self.edge(ciid, f"file:{path}", "DEFINED_IN", "ast", 1.0)

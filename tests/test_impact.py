@@ -58,3 +58,14 @@ def test_risk_scale_orders_changes_and_does_not_saturate(indexed):
                                Seed(f"method:{INV}StatusMachine#validate(Status,Status)", "behavior")]))
     assert small["score"] < big["score"] < 100
     assert all(f["points"] < f["max"] for f in big["factors"] if f["name"] != "Safety net")
+
+
+def test_ci_already_failing_is_part_of_the_safety_net(indexed):
+    store, *_ = indexed
+    g = store.load_graph()
+    r = analyze(g, [Seed(f"method:{INV}StatusMachine#validate(Status,Status)", "behavior")])
+    red = {"state": "failure", "source": "commit", "errors": ["release version 21 not supported"]}
+    a, b = score(g, r), score(g, r, ci_status=red)
+    sn = lambda s: next(f for f in s["factors"] if f["name"] == "Safety net")
+    assert sn(b)["points"] > sn(a)["points"]
+    assert "CI is already failing on the base commit: release version 21 not supported" in sn(b)["detail"]
