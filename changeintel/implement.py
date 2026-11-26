@@ -320,6 +320,28 @@ class Implementation:
             self._fail(run, run.get("stage") or "implementation", f"{type(e).__name__}: {e}", state="needs_review",
                        trace=traceback.format_exc())
 
+    def recheck(self, run_id: str, actor: str | None) -> dict:
+        """Re-run compile, tests vs the baseline, scope audit and planned-vs-actual on the branch. No AI."""
+        run = self.store.get_run(run_id)
+        if run is None:
+            raise KeyError(run_id)
+        ws_mod.require_approved(run)
+        im = run.get("implementation") or {}
+        if run["state"] not in ("needs_review", "ready_for_pr") or im.get("pr") or not im.get("worktree"):
+            raise ValueError(f"run is {run['state']}; checks can be re-run on an implemented branch without a PR")
+        ws = ws_mod.Workspace(Path(im["worktree"]), im["branch"], im["base_commit"])
+        run["state"] = "testing"
+        self._event(run, "testing", "phase2", f"Checks re-run by {actor or 'unknown'} (no AI)")
+        self.store.save_run(run)
+        try:
+            v = self.step_testing(run, ws, label="re-check")
+            run["implementation"]["verdict"] = v
+            run["implementation"]["scope_audit"] = self.audit_diff(run, ws)
+            self._finish_after_tests(run, ws, v)
+        except Exception as e:
+            self._fail(run, "testing", f"{type(e).__name__}: {e}", state="needs_review", trace=traceback.format_exc())
+        return self.store.get_run(run_id)
+
     def _finish_after_tests(self, run: dict, ws: ws_mod.Workspace, verdict: dict) -> None:
         if not verdict["ok"]:
             run["state"] = "needs_review"
@@ -446,11 +468,14 @@ class Implementation:
                "failures": [{"kind": kind, "class": r["class"], "name": r["name"], "message": (r.get("message") or "")[:400]}
                             for kind in ("regression", "new_test", "changed") for r in full[kind]][:20],
                "fixed": [f"{r['class'].split('.')[-1]}.{r['name']}" for r in full["fixed"]],
+               "inherited": [{"class": r["class"], "name": r["name"], "message": (r.get("message") or "")[:300]}
+                             for r in full["inherited"]],
                "environment": [f"{r['class'].split('.')[-1]}.{r['name']}" for r in full["environment"]]}
         rounds.append(rnd)
         self._event(run, "testing", "tests", f"{mod} suite{tag}: {k['passed'] + k['fixed']} passed, {full['blocking']} new "
                     f"failure(s) ({k['regression']} regression, {k['new_test']} new test, {k['changed']} changed), "
-                    f"{k['preexisting']} pre-existing, {k['fixed']} fixed, {k['environment']} environment",
+                    f"{k['preexisting']} pre-existing, {k['inherited']} inherited from broken setup, {k['fixed']} fixed, "
+                    f"{k['environment']} environment",
                     {"counts": k, "blocking": full["blocking"]})
         self._done(run, "testing", blocking=full["blocking"])
         ok = full["blocking"] == 0
@@ -547,8 +572,15 @@ class Implementation:
                              "reviewer_instructions": verdict.get("reviewer_instructions"),
                              "remaining_steps": verdict.get("remaining_steps"), "scope_flags": verdict.get("scope_flags"),
                              "your_earlier_summary": run["implementation"].get("agent", {}).get("result", {}).get("summary")})
+        before = self._file_hashes(ws, run)
         out = self.agent(run, ws, prompt, repair=True) if _accepts_repair(self.agent) else self.agent(run, ws, prompt)
         res, meta = out["result"], out["meta"]
+        if not res.get("summary"):
+            after = self._file_hashes(ws, run)
+            touched = sorted(f for f in set(before) | set(after) if before.get(f) != after.get(f))
+            ended = "reached its usage cap" if meta.get("subtype") == "error_max_budget_usd" else "ended without a summary"
+            res["summary"] = (f"Agent {ended}. From the diff: changed " + ", ".join(Path(f).name for f in touched)
+                              if touched else f"Agent {ended} without changing any file.")
         run["implementation"]["cost_usd"] = round(spent + (meta.get("cost_usd") or 0), 4)
         run["implementation"].setdefault("repairs", []).append({"attempt": attempt, "trigger": verdict, "result": res, "meta": meta})
         audit = self.audit_diff(run, ws)
@@ -574,6 +606,15 @@ class Implementation:
                            f"{len(changed)} file(s) changed.", "steps_done": done, "steps_not_done": not_done,
                 "tests_added": tests, "notes": ["summary derived from the git diff (agent hit its budget cap)"]}
 
+    def _file_hashes(self, ws: ws_mod.Workspace, run: dict) -> dict[str, str]:
+        import hashlib
+        drift = set(run["implementation"]["baseline"]["build_drift"])
+        out = {}
+        for f in ws.changed_files():
+            if f not in drift and (ws.path / f).is_file():
+                out[f] = hashlib.sha1((ws.path / f).read_bytes()).hexdigest()
+        return out
+
     def agent_prompt(self, run: dict, sl: dict, steps: list[dict]) -> str:
         mod = sl["module"]
         g = self.store.load_graph()
@@ -584,8 +625,14 @@ class Implementation:
                     return g.nodes[ref].module
             return mod if c["target"].startswith("new:") else None
         cases = [c for c in run.get("test_plan", {}).get("cases", []) if case_module(c) == mod][:10]
-        failing = [f"{r['class'].split('.')[-1]}.{r['name']}" for r in
-                   run["implementation"]["baseline"]["modules"].get(mod, {}).get("results", []) if r["status"] in ("failed", "error")]
+        base_results = run["implementation"]["baseline"]["modules"].get(mod, {}).get("results", [])
+        failing = [f"{r['class'].split('.')[-1]}.{r['name']}" for r in base_results if r["status"] in ("failed", "error")]
+        per_class: dict[str, list[int]] = {}
+        for r in base_results:
+            c = per_class.setdefault(r["class"].split(".")[-1], [0, 0])
+            c[0] += r["status"] in ("failed", "error")
+            c[1] += 1
+        broken = {k: f"{v[0]} of {v[1]} tests already failing" for k, v in per_class.items() if v[0]}
         facts = module_facts(self.store.load_graph(), Path(run["implementation"]["worktree"]), mod)
         facts.pop("exception_handlers", None)  # the agent can read the file itself; keep the prompt small
         return json.dumps({
@@ -596,6 +643,10 @@ class Implementation:
             "approved_test_cases": [{k: c[k] for k in ("id", "level", "title", "test_class", "test_class_exists", "given", "when", "then")}
                                     for c in cases],
             "pre_existing_failures_do_not_fix": failing,
+            "broken_test_classes": {"classes": broken,
+                                    "rule": "Do not add new tests to these classes: their setup is already broken, so new "
+                                            "tests there fail for reasons unrelated to your change. Put new tests in a "
+                                            "healthy test class of the same layer (e.g. a controller slice test)."},
             "module_facts": facts,
         })
 
@@ -618,8 +669,9 @@ class Implementation:
             raise RuntimeError(f"agent produced no result: {(p.stdout or p.stderr)[-500:]}")
         meta = {"model": AGENT_MODEL, "cost_usd": d.get("total_cost_usd"), "num_turns": d.get("num_turns"),
                 "duration_s": round((d.get("duration_ms") or 0) / 1000, 1), "subtype": d.get("subtype")}
-        res = d.get("structured_output") or {"summary": str(d.get("result"))[:800], "steps_done": [], "steps_not_done": [],
-                                             "tests_added": [], "notes": [f"agent ended with {d.get('subtype')}"]}
+        res = d.get("structured_output") or {"summary": (str(d["result"])[:800] if d.get("result") else ""),
+                                             "steps_done": [], "steps_not_done": [], "tests_added": [],
+                                             "notes": [f"agent ended with {d.get('subtype')}"]}
         return {"result": res, "meta": meta}
 
     def audit_diff(self, run: dict, ws: ws_mod.Workspace) -> dict:

@@ -325,6 +325,16 @@ def create_app(ctx: Context | None = None) -> FastAPI:
         except (NotApproved, ValueError) as e:
             raise HTTPException(409, str(e))
 
+    @app.post("/runs/{rid}/recheck", dependencies=[Depends(auth)])
+    def recheck(rid: str, body: ImplementIn):
+        from .workspace import NotApproved
+        try:
+            return ctx.implementation.recheck(rid, body.actor)
+        except KeyError:
+            raise HTTPException(404, "run not found")
+        except (NotApproved, ValueError) as e:
+            raise HTTPException(409, str(e))
+
     @app.post("/runs/{rid}/pull-request", dependencies=[Depends(auth)])
     def pull_request(rid: str, body: ImplementIn):
         from .workspace import NotApproved

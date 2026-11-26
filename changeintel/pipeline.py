@@ -137,7 +137,7 @@ def seeds_for_file(g: Graph, path: str, step: int) -> list[dict]:
 # Stages whose result is reused when the exact same input (work item content + graph-derived context) is seen
 # again. Later stages always run fresh: they are where a second opinion is most useful.
 REUSE_STAGES = {"requirements", "scope"}
-ANALYSIS_BUDGET_USD = float(__import__("os").environ.get("CI_ANALYSIS_BUDGET_USD", "0.8"))
+ANALYSIS_BUDGET_USD = float(__import__("os").environ.get("CI_ANALYSIS_BUDGET_USD", "1.0"))
 
 STAGES = ["ticket", "requirements", "retrieval", "scope", "impact", "plan", "test_plan", "risk", "approval"]
 PHASE2_STAGES = ["branch", "baseline", "implementation", "testing", "repair", "graph_update", "pull_request",

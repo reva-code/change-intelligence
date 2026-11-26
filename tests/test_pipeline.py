@@ -200,7 +200,7 @@ def test_run_budget_stops_before_overspending(indexed, tmp_path):
     store, ix, repo, _ = indexed
     llm = scripted()
     orig = llm.structured
-    llm.structured = lambda st, sy, pr, sc: (orig(st, sy, pr, sc)[0], {"model": "scripted", "cost_usd": 0.35, "duration_s": 0})
+    llm.structured = lambda st, sy, pr, sc: (orig(st, sy, pr, sc)[0], {"model": "scripted", "cost_usd": 0.45, "duration_s": 0})
     run = make_pipeline(store, repo, tmp_path, llm).start(7, background=False)
     assert run["state"] == "failed" and "budget" in run["error"]["message"]
-    assert run["llm_cost_usd"] <= 0.8
+    assert run["llm_cost_usd"] <= 1.0

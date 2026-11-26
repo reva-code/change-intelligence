@@ -24,7 +24,7 @@ class LLM(Protocol):
 # Light stages (extraction, review of a small diff) run on the fast model; reasoning-heavy ones on the main model.
 FAST_STAGES = {"requirements", "plan_review", "test_plan"}
 # Hard cap per call (USD-equivalent, enforced by the CLI). Keeps one stage from eating the subscription.
-STAGE_BUDGET = {"requirements": 0.10, "scope": 0.25, "plan": 0.40, "plan_review": 0.10, "test_plan": 0.15}
+STAGE_BUDGET = {"requirements": 0.10, "scope": 0.25, "plan": 0.60, "plan_review": 0.10, "test_plan": 0.25}
 
 
 class ClaudeCLI:

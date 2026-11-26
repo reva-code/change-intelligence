@@ -127,3 +127,17 @@ def test_agent_is_never_implicit(indexed, tmp_path):
     store, repo, *_ = approved_run(indexed, tmp_path)
     with pytest.raises(ValueError):
         Implementation(store, repo.path, tmp_path / "wt", agent=None)
+
+
+def test_new_test_inheriting_a_broken_fixture_is_not_blocking():
+    base = [R("T", "old1", "failed", "a", msg="Status expected:<201> but was:<500>"),
+            R("T", "old2", "failed", "b", msg="Status expected:<200> but was:<500>"), R("U", "ok")]
+    for r in base:
+        r["failure_type"] = "java.lang.AssertionError" if r["status"] == "failed" else None
+    cur = base[:2] + [R("U", "ok"),
+                      {**R("T", "brand_new", "failed", "c", msg="Status expected:<200> but was:<500>"), "failure_type": "java.lang.AssertionError"},
+                      {**R("U", "really_new", "failed", "d", msg="expected paused"), "failure_type": "java.lang.AssertionError"}]
+    c = classify(base, cur)
+    assert [r["name"] for r in c["inherited"]] == ["brand_new"]
+    assert [r["name"] for r in c["new_test"]] == ["really_new"]
+    assert c["blocking"] == 1

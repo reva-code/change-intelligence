@@ -77,7 +77,8 @@ def commit_message(run: dict) -> str:
 def _counts_line(c: dict) -> str:
     return (f"{c.get('passed', 0) + c.get('fixed', 0)} passed · {c.get('regression', 0)} regressions · "
             f"{c.get('new_test', 0)} new-test failures · {c.get('preexisting', 0)} pre-existing failures · "
-            f"{c.get('fixed', 0)} fixed · {c.get('environment', 0)} environment")
+            f"{c.get('inherited', 0)} inherited from already-broken setups · {c.get('fixed', 0)} fixed · "
+            f"{c.get('environment', 0)} environment")
 
 
 def pr_body(run: dict, ticket_url: str | None) -> str:
@@ -103,6 +104,9 @@ def pr_body(run: dict, ticket_url: str | None) -> str:
         out.append(f"- Fixed as a side effect: {', '.join(final['fixed'][:10])}")
     out.append("- The pre-existing failures were already failing on `main` (matched by failure fingerprint); "
                "they are not caused by this change.")
+    for r in final.get("inherited", []):
+        out.append(f"- New test `{r['class'].split('.')[-1]}.{r['name']}` fails the same way as the already-broken tests in "
+                   f"its class ({r['message'][:120]}); it will pass once that setup is fixed.")
     if im.get("repairs"):
         out += ["", f"Automated repair attempts: {len(im['repairs'])}"]
         out += [f"- Attempt {r['attempt']}: {r['trigger']['reason']} → {r['result'].get('summary', '')[:200]}" for r in im["repairs"]]

@@ -109,12 +109,19 @@ def classify(baseline: list[dict], current: list[dict]) -> dict:
     changed      failed before, fails now differently (needs a look: the change may have altered it)
     regression   passed (or did not fail) before, fails now
     new_test     a test that did not exist in the baseline and fails
+    inherited    a NEW test that fails with the same signature (exception type + normalized message) as
+                 pre-existing failures in the same test class: it inherits a broken fixture/setup that was
+                 already failing before the change. Shown to the reviewer, not blocking.
     environment  infrastructure failure (Docker, network, OOM...), never attributed to the change
     fixed        failed before, passes now
     """
     key = lambda r: (r["class"], r["name"])
+    sig = lambda r: (r["class"], r.get("failure_type") or "", normalize_message(r.get("message")))
     base = {key(r): r for r in baseline}
-    out = {k: [] for k in ("preexisting", "changed", "regression", "new_test", "environment", "fixed", "passed", "skipped")}
+    # only real signatures count: an empty message/type would match anything
+    broken_sigs = {sig(r) for r in baseline if r["status"] in ("failed", "error") and sig(r)[2]}
+    out = {k: [] for k in ("preexisting", "changed", "regression", "new_test", "inherited", "environment", "fixed",
+                           "passed", "skipped")}
     for r in current:
         b = base.get(key(r))
         bad = r["status"] in ("failed", "error")
@@ -125,7 +132,7 @@ def classify(baseline: list[dict], current: list[dict]) -> dict:
         elif r.get("environment"):
             out["environment"].append(r)
         elif b is None:
-            out["new_test"].append(r)
+            out["inherited" if sig(r)[2] and sig(r) in broken_sigs else "new_test"].append(r)
         elif b["status"] in ("failed", "error"):
             out["preexisting" if b.get("fingerprint") == r.get("fingerprint") else "changed"].append(r)
         else:

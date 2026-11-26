@@ -336,3 +336,17 @@ def test_publication_resumes_after_a_failed_pr_call(indexed, tmp_path):
     assert done["state"] == "pr_created" and done["implementation"]["pr"]["number"] == 5
     assert [c[0] for c in flaky.calls].count("commit") == 1          # no second commit
     assert any("already exists" in e["message"] for e in store.events(out["id"]))
+
+
+def test_recheck_without_ai_and_prompt_names_broken_test_classes(indexed, tmp_path):
+    broken = [OLD, R("x.inv.ProductServiceTest", "ok", "failed", "fp-new")]
+    store, impl, out, state = _impl_with(indexed, tmp_path, [broken])
+    assert out["state"] == "needs_review"
+    calls_before = state["agent"]
+    impl.runner = fake_runner({"inventory": [OLD, R("x.inv.ProductServiceTest", "ok")]})
+    done = impl.recheck(out["id"], "user:default/rev")
+    assert done["state"] == "ready_for_pr" and state["agent"] == calls_before        # no AI used
+    assert done["implementation"]["test_rounds"][-1]["label"] == "re-check"
+    run = store.get_run(out["id"])
+    prompt = impl.agent_prompt(run, run["implementation"]["slice"], [])
+    assert '"ProductServiceTest": "1 of 2 tests already failing"' in prompt
