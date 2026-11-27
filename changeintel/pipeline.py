@@ -21,9 +21,6 @@ from pathlib import Path
 
 from . import stages
 from .impact import Seed, analyze, component_of, coverage
-from .llm import LLM
-from .retrieval import Index, class_outline, class_source, domain_glossary, endpoint_catalog, snippet
-from .facts import existing_callers, module_facts
 from .risk import score as risk_score
 from .store import Graph, Store
 
@@ -136,46 +133,26 @@ def seeds_for_file(g: Graph, path: str, step: int) -> list[dict]:
 
 # Stages whose result is reused when the exact same input (work item content + graph-derived context) is seen
 # again. Later stages always run fresh: they are where a second opinion is most useful.
-REUSE_STAGES = {"requirements", "scope"}
-ANALYSIS_BUDGET_USD = float(__import__("os").environ.get("CI_ANALYSIS_BUDGET_USD", "1.0"))
-
 STAGES = ["ticket", "requirements", "retrieval", "scope", "impact", "plan", "test_plan", "risk", "approval"]
 PHASE2_STAGES = ["branch", "baseline", "implementation", "testing", "repair", "graph_update", "pull_request",
                  "ticket_update"]
 
 
 class Pipeline:
-    def __init__(self, store: Store, llm: LLM, boards, repo_root: Path, repo_slug: str, blob_url=None):
-        self.store, self.llm, self.boards = store, llm, boards
+    """Phase 1: the analysis is done by the Change Engineer agent (Claude Agent SDK) with its subagents, skills and
+    the engine's tools; this class fetches the ticket, runs that session, and enforces the approval gate."""
+
+    def __init__(self, store: Store, runner, boards, repo_root: Path, repo_slug: str, blob_url=None):
+        self.store, self.runner, self.boards = store, runner, boards
         self.repo_root, self.repo_slug = repo_root, repo_slug
         self.blob_url = blob_url or (lambda path, line=None: None)
         self._threads: dict[str, threading.Thread] = {}
         self.ci_status_fn = None   # sha -> CI status dict (set by the API context; tests leave it off)
 
-    # ── public ─────────────────────────────────────────────────
-    def _llm(self, run: dict, stage: str, system: str, prompt: str, schema: dict) -> tuple[dict, dict]:
-        model = getattr(self.llm, "model_for", lambda s: type(self.llm).__name__)(stage)
-        key = hashlib.sha256(json.dumps([stage, model, system, prompt, schema], sort_keys=True).encode()).hexdigest()
-        if stage in REUSE_STAGES and not run.get("fresh"):
-            hit = self.store.cache_get(key)
-            if hit:
-                return hit["output"], {**hit["meta"], "cached": True, "from_run": hit["run_id"], "duration_s": 0,
-                                       "cost_usd": 0, "original_duration_s": hit["meta"].get("duration_s")}
-        from .llm import STAGE_BUDGET, BudgetExceeded
-        spent = run.setdefault("llm_cost_usd", 0.0)
-        budget = run.get("budget_usd", ANALYSIS_BUDGET_USD)
-        if spent + STAGE_BUDGET.get(stage, 0.25) * 0.5 > budget:   # expected spend is well under the cap
-            raise BudgetExceeded(f"run budget ${budget:.2f} would be exceeded before {stage} (spent ${spent:.2f})")
-        out, meta = self.llm.structured(stage, system, prompt, schema)
-        run["llm_cost_usd"] = round(spent + (meta.get("cost_usd") or 0), 4)
-        if stage in REUSE_STAGES:
-            self.store.cache_put(key, stage, run["id"], out, meta)
-        return out, meta
-
     def start(self, ticket_id: int, background: bool = True, fresh: bool = False) -> dict:
         snap = self.store.latest_snapshot(self.repo_slug)
         run = {"id": uuid.uuid4().hex[:10], "ticket_id": str(ticket_id), "title": None, "state": "running",
-               "stage": "ticket", "created_at": time.time(), "fresh": fresh,
+               "stage": "ticket", "created_at": time.time(), "engine": "agent",
                "snapshot": {"id": snap["id"], "commit": snap["commit_sha"]} if snap else None,
                "stages": {s: {"status": "pending"} for s in STAGES + PHASE2_STAGES},
                "gates": [{"gate": "analysis", "status": "pending"}, {"gate": "implementation", "status": "locked"}]}
@@ -231,306 +208,148 @@ class Pipeline:
         run["stages"][name].update({"status": "done", "finished": time.time(), **meta})
         self.store.save_run(run)
 
+    def _event(self, run, stage, type_, message, data=None):
+        return self.store.add_event(run["id"], stage, type_, message, data)
+
     def _run(self, run: dict) -> None:
         try:
             self._analyze(run)
         except Exception as e:
             stage = run.get("stage")
-            run["stages"][stage].update({"status": "failed", "error": str(e)})
+            run["stages"].setdefault(stage, {}).update({"status": "failed", "error": str(e)})
             run["state"] = "failed"
             run["error"] = {"stage": stage, "message": str(e), "trace": traceback.format_exc()[-2000:]}
             self._event(run, stage, "error", f"{stage} failed: {e}")
             self.store.save_run(run)
 
-    def _analyze(self, run: dict) -> None:
-        g = self.store.load_graph()
-        # 1. ticket
-        self._stage(run, "ticket")
-        ticket = self.boards.get(int(run["ticket_id"]))
-        run["ticket"], run["title"] = ticket, ticket["title"]
-        self._event(run, "ticket", "ticket", f"Work item #{ticket['id']} received: {ticket['title']}",
-                    {"state": ticket.get("state"), "priority": ticket.get("priority"), "url": ticket.get("url")})
-        self._done(run, "ticket")
+    def _analyze(self, run: dict, resume_prompt: str | None = None) -> None:
+        from .agentic.agents import analysis_spec
+        from .agentic.analysis_tools import AnalysisContext, analysis_server
+        from .agentic.hooks import make_hooks
+        if resume_prompt is None:
+            run["stages"]["ticket"].update({"status": "running", "started": time.time()})
+            ticket = self.boards.get(int(run["ticket_id"]))
+            run["ticket"], run["title"] = ticket, ticket["title"]
+            self._event(run, "ticket", "ticket", f"Work item #{ticket['id']} received: {ticket['title']}",
+                        {"state": ticket.get("state"), "priority": ticket.get("priority"), "url": ticket.get("url")})
+            run["stages"]["ticket"].update({"status": "done", "finished": time.time()})
+            self.store.save_run(run)
 
-        # 2. requirements (LLM)
-        self._stage(run, "requirements")
-        glossary = domain_glossary(g)
-        req, meta = self._llm(run, "requirements", stages.REQUIREMENTS_SYSTEM,
-                                        stages.requirements_prompt(ticket, glossary), stages.REQUIREMENTS_SCHEMA)
-        run["requirements"] = req
-        self._event(run, "requirements", "llm", ("(reused: same work item and graph as run " + meta["from_run"] + ") "
-                                                 if meta.get("cached") else "") + f"{len(req['requirements'])} requirements extracted; "
-                    f"mapped {', '.join(m['ticket_term'] + '→' + m['code_term'] for m in req['domain_mapping'][:4])}",
-                    {"meta": meta, "search_terms": req["search_terms"]})
-        self._done(run, "requirements", meta=meta)
-
-        # 3. retrieval (deterministic)
-        self._stage(run, "retrieval")
-        idx = Index(g)
-        terms = req["search_terms"] + [m["code_term"] for m in req["domain_mapping"]] + [ticket["title"]]
-        cands = idx.search(terms, limit=35)
-        outline_ids = []
-        for c in cands:
-            cid = component_of(g, c["id"])
-            if g.nodes[cid].kind == "class" and cid not in outline_ids:
-                outline_ids.append(cid)
-        outlines = [class_outline(g, cid, max_methods=15) for cid in outline_ids[:6]]
-        run["candidates"] = cands
-        self._event(run, "retrieval", "graph", f"{len(cands)} candidate nodes found across "
-                    f"{len({c['module'] for c in cands if c['module']})} modules",
-                    {"lit": [c["id"] for c in cands[:30]]})
-        self._done(run, "retrieval", candidates=len(cands))
-
-        # 4. scope (LLM, validated against the graph)
-        self._stage(run, "scope")
-        scope, meta = self._llm(run, "scope", stages.SCOPE_SYSTEM,
-                                          stages.scope_prompt(req, cands, outlines, glossary, endpoint_catalog(g)),
-                                          stages.SCOPE_SCHEMA)
-        scope, dropped = stages.validate_scope(scope, g)
-        run["scope"] = scope
-        if dropped:
-            self._event(run, "scope", "validation", f"Dropped {len(dropped)} reference(s) not in the graph", {"dropped": dropped})
-        self._event(run, "scope", "llm", ("(reused from run " + meta["from_run"] + ") " if meta.get("cached") else "")
-                    + f"{len(scope['seeds'])} existing nodes to change, {len(scope['additions'])} additions",
-                    {"meta": meta, "seeds": [s["node_id"] for s in scope["seeds"]]})
-        self._done(run, "scope", meta=meta, dropped=dropped)
-
-        # 5. impact (deterministic)
-        self._stage(run, "impact")
-        seeds = [Seed(s["node_id"], s["change"], s["reason"]) for s in scope["seeds"]]
-        impact = analyze(g, seeds)
-        impact = add_new_dependencies(g, impact, scope)
-        for v in impact["boundary_violations"]:
-            self._event(run, "impact", "warning", f"Service boundary: {v['addition']} ({v['from_module']}) would use "
-                        f"{g.nodes[v['target']].name}, which is internal to {v['to_module']}", {"highlight": [v["target"]], **v})
-        for d in impact["new_dependencies"]:
-            self._event(run, "impact", "graph", f"New dependency: {d['addition']} ({d['from_module']}) will call "
-                        f"{g.nodes[d['target']].name} in {d['to_module']}", {"highlight": [d["target"]]})
-        run["impact"] = impact
-        c = impact["counts"]
-        self._event(run, "impact", "graph", f"{c['components']} affected components identified "
-                    f"({c['high']} high, {c['medium']} medium, {c['low']} low) in {c['services']} service(s)",
-                    {"highlight": [x["id"] for x in impact["components"]], "counts": c})
-        if c["cross_service"]:
-            self._event(run, "impact", "graph", "Cross-service impact: " + ", ".join(
-                s["module"] for s in impact["services"] if s["cross_service"]),
-                {"highlight": [s["id"] for s in impact["services"] if s["cross_service"]]})
-        if impact["contract_warnings"]:
-            self._event(run, "impact", "warning", f"{len(impact['contract_warnings'])} HTTP call(s) in affected services "
-                        "do not match any endpoint of the target service", {"warnings": impact["contract_warnings"]})
-        self._done(run, "impact")
-
-        # 6. plan (LLM, validated)
-        self._stage(run, "plan")
-        brief = self._impact_brief(g, impact)
-        sources = self._sources(g, scope, impact)
-        facts = self._module_facts(g, impact)
-        run["module_facts"] = facts
-        plan, meta = self._llm(run, "plan", stages.PLAN_SYSTEM,
-                                         stages.plan_prompt(req, scope, brief, sources, facts), stages.PLAN_SCHEMA)
-        add_ids = {a["id"] for a in scope["additions"]}
-        impact_files = set(impact["files"]) | {g.nodes[s.node_id].file for s in seeds if g.nodes[s.node_id].file}
-        plan, dropped, raw_warnings = stages.validate_plan(plan, g, add_ids, impact_files)
-        self._event(run, "plan", "llm", f"Implementation plan generated: {len(plan['steps'])} steps",
-                    {"meta": meta, "new": [f"new:{a}" for a in add_ids]})
-        impacted_modules = {s["module"] for s in impact["services"]}
-        warnings, extra = [], []
-        for w in raw_warnings:
-            kind = classify_outside_file(g, w["file"], impacted_modules)
-            if kind == "expand":
-                extra += [s for s in seeds_for_file(g, w["file"], w["step"])
-                          if s["node_id"] not in {x.node_id for x in seeds} | {x["node_id"] for x in extra}]
-            elif kind == "outside":
-                warnings.append(w)
-        before = impact["counts"]["components"]
-
-        def reanalyse(new_seeds: list[dict]):
-            nonlocal impact
-            scope["seeds"] += new_seeds
-            seeds.extend(Seed(x["node_id"], x["change"], x["reason"]) for x in new_seeds)
-            impact = add_new_dependencies(g, analyze(g, seeds), scope)
-            run["impact"], run["scope"] = impact, scope
-
-        if extra:
-            reanalyse(extra)
-            self._event(run, "plan", "graph", "Impact expanded: the plan also edits "
-                        + ", ".join(f"{g.nodes[x['node_id']].name} ({x['reason']})" for x in extra)
-                        + f"; now {impact['counts']['components']} components in {impact['counts']['services']} service(s)",
-                        {"highlight": [x["node_id"] for x in extra], "counts": impact["counts"]})
-        known = {x.node_id for x in seeds} | {c["id"] for c in impact["components"]}
-        mentioned = mentioned_classes(g, plan, {sv["module"] for sv in impact["services"]}, known)
-        confirmed: list[dict] = []
-        if extra or mentioned:
-            exp = [{"node_id": x["node_id"], "name": g.nodes[x["node_id"]].name, "file": g.nodes[x["node_id"]].file,
-                    "status": "analysed (the plan lists its file)", "reason": x["reason"]} for x in extra]
-            exp += [{"node_id": cid, "name": g.nodes[cid].name, "file": g.nodes[cid].file, "named_in_step": n,
-                     "status": "named in the plan but NOT analysed: add its path to the step's files only if the step edits it"}
-                    for cid, n in mentioned]
-            srcs = {}
-            for cid in [x["node_id"] for x in extra] + [cid for cid, _ in mentioned][:8]:
-                nd = g.nodes[cid]
-                if nd.file and nd.file not in srcs:
-                    srcs[nd.file] = class_source(self.repo_root, g, cid, max_lines=160)
-            delta = {"components_before": before, "components_after": impact["counts"]["components"],
-                     "services": [sv["module"] for sv in impact["services"]],
-                     "high_components": [c["name"] for c in impact["components"] if c["level"] == "HIGH"][:25]}
-            review, rmeta = self._llm(run, "plan_review", stages.PLAN_REVIEW_SYSTEM,
-                                                stages.plan_review_prompt(plan, exp, delta, srcs, self._module_facts(g, impact)),
-                                                stages.PLAN_REVIEW_SCHEMA)
-            plan, summary = stages.apply_plan_review(plan, review, g)
-            edited = {f for st in plan["steps"] for f in st["files"]}
-            for cid, n in mentioned:
-                nd = g.nodes[cid]
-                if nd.file in edited:
-                    confirmed.append({"node_id": cid, "change": "schema" if nd.attrs.get("stereotype") in ("dto", "entity", "model")
-                                      else "modify", "reason": f"named in plan step {n}, edit confirmed by plan review",
-                                      "requirement_ids": [], "source": "plan"})
-            if confirmed:
-                reanalyse(confirmed)
-            run["plan_review"] = {**summary, "meta": rmeta, "mentioned": [cid for cid, _ in mentioned],
-                                  "confirmed": [x["node_id"] for x in confirmed]}
-            dq = len(summary["questions_before"]) - len(summary["questions_after"])
-            self._event(run, "plan", "llm", f"Plan reviewed against the real source: {len(summary['steps_updated'])} step(s) "
-                        f"updated, {len(confirmed)} of {len(mentioned)} named class(es) confirmed as edited, "
-                        f"{dq:+d} reviewer question(s) ({len(summary['questions_after'])} left), {summary['risks_added']} risk(s) added",
-                        {"meta": rmeta, "highlight": [x["node_id"] for x in extra + confirmed]})
-            if confirmed:
-                self._event(run, "plan", "graph", "Impact expanded: " + ", ".join(
-                    f"{g.nodes[x['node_id']].name} ({x['reason']})" for x in confirmed)
-                    + f"; now {impact['counts']['components']} components in {impact['counts']['services']} service(s)",
-                    {"highlight": [x["node_id"] for x in confirmed], "counts": impact["counts"]})
-        for d in stages.duplicate_test_files(g, plan):
-            warnings.append(d)
-        run["plan"], run["plan_warnings"] = plan, warnings
-        for w in warnings:
-            self._event(run, "plan", "warning", f"Step {w['step']} {w['warning']}: {w['file']}", w)
-        self._done(run, "plan", meta=meta, dropped=dropped, expanded_seeds=[x["node_id"] for x in extra + confirmed])
-
-        # 7. test plan
-        self._stage(run, "test_plan")
-        intel = self._test_intel(g, impact)
-        run["test_intel"] = intel
-        tp, meta = self._llm(run, "test_plan", stages.TESTPLAN_SYSTEM,
-                                       stages.testplan_prompt(req, scope, plan, intel), stages.TESTPLAN_SCHEMA)
-        tp, dropped = stages.validate_testplan(tp, g, add_ids, {a["id"]: a["parent_node_id"] for a in scope["additions"]})
-        if tp["redirected"]:
-            self._event(run, "test_plan", "validation", f"{len(tp['redirected'])} test case(s) moved into existing test "
-                        "classes instead of new ones", {"redirected": tp["redirected"], "tests": [r["to"] for r in tp["redirected"]]})
-        run["test_plan"] = tp
-        by_level = defaultdict(int)
-        for case in tp["cases"]:
-            by_level[case["level"]] += 1
-        self._event(run, "test_plan", "llm", f"{len(tp['cases'])} test cases planned ("
-                    + ", ".join(f"{v} {k}" for k, v in by_level.items()) + f"); {len(tp['rerun'])} existing tests to rerun",
-                    {"meta": meta, "tests": [x["id"] for x in impact["tests"]["update"] + impact["tests"]["rerun"]][:60]})
-        if impact["tests"]["missing"]:
-            ms = impact["tests"]["missing"]
-            p1 = [m for m in ms if m["priority"] == "P1"]
-            self._event(run, "test_plan", "warning", f"{len(p1)} method(s) on the change path have no direct test "
-                        f"({len(ms)} affected in total, in {len(impact['tests']['missing_groups'])} classes)",
-                        {"untested": [m["id"] for m in p1] or [m["id"] for m in ms[:10]]})
-        self._done(run, "test_plan", meta=meta, dropped=dropped)
-
-        # 8. risk (deterministic)
-        self._stage(run, "risk")
-        base_ci = None
-        if self.ci_status_fn and run.get("snapshot"):
-            base_ci = self.ci_status_fn(run["snapshot"]["commit"])
-            run["base_ci"] = base_ci
-            if base_ci.get("state") == "failure":
-                self._event(run, "risk", "warning", "CI is already failing on the analysed commit ("
-                            f"{base_ci.get('source')}): {(base_ci.get('errors') or ['see CI'])[0][:200]}", base_ci)
-        run["risk"] = risk_score(g, impact, plan, self.store.baselines(), base_ci)
-        self._event(run, "risk", "risk", f"Change risk {run['risk']['level']} ({run['risk']['score']}/100)",
-                    {"reasons": run["risk"]["reasons"]})
-        self._done(run, "risk")
-
-        # 9. gate
-        self._stage(run, "approval")
+        ctx = AnalysisContext(self.store, run, self.repo_root, self.ci_status_fn)
+        server, tools = analysis_server(ctx)
+        hooks, pre = make_hooks("analysis", emit=lambda st, ty, msg, data: ctx.event(st, ty, msg, data),
+                                stage_for=lambda: run.get("stage") or "retrieval")
+        session = run.get("agent_session") or {}
+        spec = analysis_spec(run, server, tools, hooks, pre, resume=session.get("session_id") if resume_prompt else None,
+                             prompt=resume_prompt)
+        spec.finished = lambda: bool(run.get("analysis_finished") or run.get("pause_for_answers"))
+        spent = float(session.get("cost_usd") or 0)
+        spec.max_budget_usd = max(0.05, spec.max_budget_usd - spent)
+        if resume_prompt is None:
+            self._event(run, "requirements", "agent", "BMAD team started: orchestrator (" + spec.model + "), "
+                        + ", ".join(f"{k} ({v.model})" for k, v in spec.agents.items()) + f"; budget ${spec.max_budget_usd:.2f}")
+        res = self.runner.run(spec)
+        run["agent_session"] = {"session_id": res.session_id or session.get("session_id"), "subtype": res.subtype,
+                                "turns": res.turns + int(session.get("turns") or 0),
+                                "cost_usd": round(res.cost_usd + spent, 4), "summary": res.text[:2000], "denials": res.denials}
+        run["llm_cost_usd"] = run["agent_session"]["cost_usd"]
+        self._event(run, run.get("stage") or "risk", "llm", f"Agent session ended: {res.subtype}, {res.turns} turns, "
+                    f"${res.cost_usd:.2f}", {"meta": {"model": spec.model, "cost_usd": res.cost_usd, "turns": res.turns}})
+        from .agentic.runner import usage_limited
+        limit = usage_limited(res.text)
+        if limit and not run.get("analysis_finished"):
+            run["state"] = "paused_limit"
+            run["limit_message"] = limit
+            self._event(run, run.get("stage") or "requirements", "gate", f"Paused: Claude usage limit reached ({limit}). "
+                        "Everything recorded so far is kept; resume when the limit resets.", {"limit": limit})
+            self.store.save_run(run)
+            return
+        if run.get("pause_for_answers") and not run.get("analysis_finished"):
+            run["state"] = "awaiting_answers"
+            run["stage"] = "requirements"
+            self._event(run, "requirements", "gate", "Waiting for the requester to answer the validation questions in Backstage",
+                        {"questions": run["pause_for_answers"]})
+            self.store.save_run(run)
+            return
+        if not run.get("analysis_finished"):
+            missing = [k for k in ("requirements", "scope", "plan", "test_plan", "risk") if not run.get(k)]
+            why = "usage budget reached" if "budget" in res.subtype else res.subtype
+            raise RuntimeError(f"the agent stopped before finishing the analysis ({why}); missing: {', '.join(missing)}")
+        run["stage"] = "approval"
+        run["stages"]["approval"].update({"status": "running", "started": time.time()})
         run["state"] = "awaiting_approval"
         self._event(run, "approval", "gate", "Waiting for human approval of the analysis and plan")
         self.store.save_run(run)
 
-    # ── context builders ───────────────────────────────────────
-    def _impact_brief(self, g: Graph, impact: dict) -> dict:
-        return {
-            "counts": impact["counts"],
-            "components": [{"id": c["id"], "name": c["name"], "module": c["module"], "level": c["level"],
-                            "file": c["file"], "why": c["explanation"]} for c in impact["components"][:35]],
-            "services": impact["services"],
-            "endpoints": [{"id": e["id"], "name": e["name"], "level": e["level"]} for e in impact["endpoints"]],
-            "tables": [t["name"] for t in impact["tables"]],
-            "events": [e["name"] for e in impact["events"]],
-            "contract_warnings": impact["contract_warnings"],
-            "new_dependencies": impact.get("new_dependencies", []),
-            "boundary_violations": impact.get("boundary_violations", []),
-            "missing_tests": [m["name"] for m in impact["tests"]["missing"][:20]],
-        }
+    def answer(self, run_id: str, answers: dict[str, str], actor: str | None, background: bool = True) -> dict:
+        """The requester answers the Validation agent's questions; the same agent session resumes."""
+        from .agentic import artifacts as A
+        run = self.store.get_run(run_id)
+        if run is None:
+            raise KeyError(run_id)
+        if run["state"] != "awaiting_answers":
+            raise ValueError(f"run is {run['state']}; nothing is waiting for answers")
+        known = {q["id"] for q in (run.get("validation") or {}).get("questions", [])}
+        answers = {k: v.strip() for k, v in answers.items() if k in known and v and v.strip()}
+        missing = [q for q in run.get("pause_for_answers", []) if q not in answers]
+        if missing:
+            raise ValueError("answers are required for: " + ", ".join(missing))
+        cl = run.setdefault("clarifications", {})
+        qtext = {q["id"]: q["question"] for q in (run.get("validation") or {}).get("questions", [])}
+        for k, v in answers.items():
+            cl[k] = {"question": qtext.get(k, ""), "answer": v[:1000], "by": actor, "at": time.time()}
+        run.pop("pause_for_answers", None)
+        run["state"] = "running"
+        A.save(run, "validation", Path(self.store.path).parent)
+        self._event(run, "requirements", "answer", f"{actor or 'requester'} answered {len(answers)} question(s)",
+                    {"answers": answers})
+        self.store.save_run(run)
+        prompt = ("The requester answered the validation questions:\n" + "\n".join(
+            f"- {k}: {v}" for k, v in answers.items()) + "\nContinue the bmad-workflow: delegate to the validator to "
+            "record the validation again with these answers, then continue with the analyst and the rest of the relay.")
+        if background:
+            t = threading.Thread(target=self._resume, args=(run, prompt), daemon=True)
+            self._threads[run_id] = t
+            t.start()
+        else:
+            self._resume(run, prompt)
+        return self.store.get_run(run_id)
 
-    def _module_facts(self, g: Graph, impact: dict) -> dict:
-        mods = [s["module"] for s in impact["services"]]
-        return {
-            "modules": [module_facts(g, self.repo_root, m) for m in mods],
-            "how_other_services_call_new_dependencies": {
-                m: existing_callers(g, m) for m in dict.fromkeys(d["to_module"] for d in impact.get("new_dependencies", []))},
-            "boundary_violations": impact.get("boundary_violations", []),
-        }
+    def resume(self, run_id: str, actor: str | None, background: bool = True) -> dict:
+        """Continue a run that paused at the Claude usage limit, in the same agent session."""
+        run = self.store.get_run(run_id)
+        if run is None:
+            raise KeyError(run_id)
+        if run["state"] != "paused_limit":
+            raise ValueError(f"run is {run['state']}; only runs paused at the usage limit can be resumed")
+        run["state"] = "running"
+        run.pop("limit_message", None)
+        done = [k for k in ("validation", "requirements", "scope", "plan", "test_plan") if run.get(k)]
+        reviewed = [n for n, a in (run.get("artifacts") or {}).items() if a.get("reviews")]
+        self._event(run, run.get("stage") or "requirements", "phase2", f"Resumed by {actor or 'unknown'} after the usage limit")
+        self.store.save_run(run)
+        prompt = ("You were interrupted by a usage limit. Already recorded: " + (", ".join(done) or "nothing")
+                  + "; documents already reviewed: " + (", ".join(reviewed) or "none")
+                  + ". Continue the bmad-workflow from the first step that is not done (use read_artifact to check), "
+                    "without redoing finished steps, until finish_analysis succeeds.")
+        if background:
+            t = threading.Thread(target=self._resume, args=(run, prompt), daemon=True)
+            self._threads[run_id] = t
+            t.start()
+        else:
+            self._resume(run, prompt)
+        return self.store.get_run(run_id)
 
-    def _sources(self, g: Graph, scope: dict, impact: dict, budget_lines: int = 500) -> dict[str, str]:
-        order = []
-        for s in scope["seeds"]:
-            order.append(component_of(g, s["node_id"]))
-        for a in scope["additions"]:
-            if a["parent_node_id"] in g.nodes:
-                order.append(component_of(g, a["parent_node_id"]))
-            order += [component_of(g, u) for u in a["uses_node_ids"] if u in g.nodes]
-        order += [c["id"] for c in impact["components"] if c["level"] == "HIGH"]
-        out, used = {}, 0
-        for cid in dict.fromkeys(order):
-            n = g.nodes.get(cid)
-            if not n or n.kind != "class" or not n.file or n.file in out:
-                continue
-            code = class_source(self.repo_root, g, cid, max_lines=220)
-            lines = code.count("\n") + 1
-            if used + lines > budget_lines:
-                continue
-            out[n.file] = code
-            used += lines
-        return out
-
-    def _test_intel(self, g: Graph, impact: dict) -> dict:
-        modules = {s["module"] for s in impact["services"]}
-        test_classes = []
-        for n in g.nodes.values():
-            if n.kind == "test" and n.module in modules:
-                test_classes.append({
-                    "id": n.id, "name": n.name, "module": n.module, "file": n.file, "test_type": n.attrs.get("test_type"),
-                    "annotations": n.attrs.get("annotations"),
-                    "tests": sorted({g.nodes[e.dst].name for e in g.out.get(n.id, []) if e.kind == "TESTS"
-                                     and g.nodes[e.dst].kind == "class"}),
-                    "mocks": sorted({g.nodes[e.dst].name for e in g.out.get(n.id, []) if e.kind == "MOCKS"}),
-                    "methods": len(g.children(n.id)),
-                })
-        patterns = {}
-        for t in impact["tests"]["update"] + impact["tests"]["rerun"]:
-            tt = t.get("test_type") or "unit"
-            if tt in patterns:
-                continue
-            n = g.nodes[t["id"]]
-            patterns[tt] = {"example": t["id"], "code": snippet(self.repo_root, n.file, n.line_start, n.line_end, 30)}
-        baselines = {b["module"]: b["summary"] for b in self.store.baselines() if b["module"] in modules}
-        failing = {b["module"]: [f"{r['class'].split('.')[-1]}.{r['name']}" for r in b["results"]
-                                 if r["status"] in ("failed", "error")][:25]
-                   for b in self.store.baselines() if b["module"] in modules}
-        return {
-            "test_classes": test_classes,
-            "tests_to_update": [{k: t[k] for k in ("id", "name", "why")} for t in impact["tests"]["update"]],
-            "tests_to_rerun": [{k: t[k] for k in ("id", "name", "why")} for t in impact["tests"]["rerun"][:40]],
-            "missing_tests": [{k: m[k] for k in ("id", "name", "level", "coverage")} for m in impact["tests"]["missing"][:25]],
-            "patterns": patterns,
-            "baseline": baselines,
-            "baseline_failures": failing,
-        }
+    def _resume(self, run: dict, prompt: str) -> None:
+        try:
+            self._analyze(run, resume_prompt=prompt)
+        except Exception as e:
+            stage = run.get("stage")
+            run["stages"].setdefault(stage, {}).update({"status": "failed", "error": str(e)})
+            run["state"] = "failed"
+            run["error"] = {"stage": stage, "message": str(e), "trace": traceback.format_exc()[-2000:]}
+            self._event(run, stage, "error", f"{stage} failed: {e}")
+            self.store.save_run(run)
 
     def ticket_comment(self, run: dict) -> str:
         r, i, p = run["risk"], run["impact"]["counts"], run["plan"]

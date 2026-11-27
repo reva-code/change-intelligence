@@ -32,39 +32,6 @@ REPAIR_BUDGET_USD = float(os.environ.get("CI_REPAIR_BUDGET_USD", "0.3"))
 IMPL_BUDGET_USD = float(os.environ.get("CI_IMPL_BUDGET_USD", "1.6"))     # whole Phase 2 run
 MAX_REPAIRS = int(os.environ.get("CI_MAX_REPAIRS", "2"))
 AUTO_PR = os.environ.get("CI_AUTO_PR", "false").lower() == "true"
-AGENT_MODEL = os.environ.get("CI_AGENT_MODEL", "sonnet")
-AGENT_TOOLS = ["read_file", "search_code", "search_graph", "apply_patch", "compile", "run_tests", "git_diff"]
-
-AGENT_SYSTEM = """You implement an APPROVED change plan in a Java 17 / Spring Boot repository, using only the
-tools provided (no shell). Rules:
-- Implement only the approved steps listed below, in order. Do not refactor or touch anything else.
-- Read a file before editing it. Edit with apply_patch: old_text must match exactly once.
-- If the scope guard BLOCKS a change, do not retry it; work within the plan or report it.
-- Follow the repository's existing patterns (exception handler, error DTO, Lombok, mapper, test style).
-- Tests: add the approved test cases to the EXISTING test classes named in the cases; create a new test class
-  only when the case says so.
-- Pre-existing test failures listed below are not yours: do not fix or modify those tests.
-- Workflow: implement → compile → fix compile errors → run_tests on the test classes you touched → stop.
-- Be economical: read only what you need, keep edits minimal. When done, return the JSON summary."""
-
-REPAIR_SYSTEM = AGENT_SYSTEM + """
-You are now in a REPAIR or FOLLOW-UP pass on your earlier change. Either the change causes the failures listed
-below (compile errors, or tests that passed before, or new tests), or a reviewer asks you to finish remaining
-approved steps and address scope flags (reviewer_instructions). Diagnose first, then make the smallest fix. Never weaken or delete a test to
-make it pass, never touch pre-existing failures. If you cannot fix it safely within the approved scope, say so
-in steps_not_done/notes and stop."""
-
-AGENT_SCHEMA = {"type": "object", "additionalProperties": False,
-                "required": ["summary", "steps_done", "steps_not_done", "tests_added", "notes"],
-                "properties": {"summary": {"type": "string", "maxLength": 800},
-                               "steps_done": {"type": "array", "items": {"type": "integer"}},
-                               "steps_not_done": {"type": "array", "items": {"type": "object", "additionalProperties": False,
-                                                                             "required": ["n", "why"],
-                                                                             "properties": {"n": {"type": "integer"},
-                                                                                            "why": {"type": "string", "maxLength": 300}}}},
-                               "tests_added": {"type": "array", "items": {"type": "string"}, "maxItems": 30},
-                               "notes": {"type": "array", "items": {"type": "string", "maxLength": 300}, "maxItems": 8}}}
-
 TestRunner = Callable[[Path, str, list[str] | None], dict]
 # agent(run, workspace, prompt) -> {"result": dict, "meta": dict}
 Agent = Callable[[dict, "ws_mod.Workspace", str], dict]
@@ -87,7 +54,7 @@ def _accepts_repair(fn) -> bool:
 class Implementation:
     def __init__(self, store: Store, base_repo: Path, worktrees: Path, runner: TestRunner | None = None,
                  agent: Agent | str = "claude", data_dir: Path | None = None, indexer=None, publisher=None,
-                 boards=None, repo_url: str | None = None):
+                 boards=None, repo_url: str | None = None, agent_runner=None):
         """agent: a callable, or the string "claude" to use the real CLI agent (explicit: it costs usage)."""
         self.store, self.base_repo, self.worktrees = store, base_repo, worktrees
         self.runner = runner or _default_runner
@@ -96,8 +63,10 @@ class Implementation:
         self.indexer = indexer
         self.ci_status_fn = None
         self.publisher, self.boards, self.repo_url = publisher, boards, repo_url
+        self.agent_runner = agent_runner   # Agent SDK runner (tests inject a scripted one)
+        self.code_reviewer = self._sdk_code_reviewer if agent == "claude" else None
         if agent == "claude":
-            self.agent = self._claude_agent
+            self.agent = self._sdk_agent
         elif callable(agent):
             self.agent = agent
         else:
@@ -141,6 +110,7 @@ class Implementation:
             ws = self.step_branch(run)
             self.step_baseline(run, ws)
             self.step_implementation(run, ws)
+            self.step_code_review(run, ws)
             verdict = self.step_testing(run, ws)
             attempt = 0
             while not verdict["ok"] and attempt < MAX_REPAIRS:
@@ -260,10 +230,15 @@ class Implementation:
         prompt = self.agent_prompt(run, sl, steps)
         out = self.agent(run, ws, prompt)
         res, meta = out["result"], out["meta"]
-        if meta.get("subtype") == "error_max_budget_usd" or (not res.get("steps_done") and "max_budget" in " ".join(res.get("notes", []))):
-            res = self.progress_from_diff(run, ws, steps, res)
-            self._event(run, "implementation", "warning", "The agent reached its usage cap before summarising; "
-                        "progress below is derived from the diff")
+        if not res.get("steps_done"):
+            derived = self.progress_from_diff(run, ws, steps, res)
+            capped = meta.get("subtype") == "error_max_budget_usd"
+            derived["summary"] = (res.get("summary") or "").strip() or derived["summary"]
+            if capped:
+                derived["notes"] = ["the agent reached its usage cap; progress derived from the diff"]
+                self._event(run, "implementation", "warning", "The agent reached its usage cap before finishing; "
+                            "progress below is derived from the diff")
+            res = derived
         run["implementation"]["agent"] = {"result": res, "meta": meta}
         run["implementation"]["cost_usd"] = round(run["implementation"].get("cost_usd", 0) + (meta.get("cost_usd") or 0), 4)
         # deterministic audit of the final diff: the agent could only write via apply_patch, but verify anyway
@@ -441,6 +416,65 @@ class Implementation:
             self._event(run, "ticket_update", "error", f"Could not update work item #{run['ticket_id']}: {e}")
         self.store.save_run(run)
 
+    # ── BMAD code review loop ──────────────────────────────────
+    def step_code_review(self, run: dict, ws: ws_mod.Workspace) -> None:
+        """Code Reviewer (Sonnet) judges the real diff against the contract; rejected -> Coder fixes (resumed session).
+        At most MAX_REVIEW_ROUNDS reviews; open issues after that go to the human with the PR."""
+        from .agentic import artifacts as A
+        if self.code_reviewer is None:
+            return
+        im = run["implementation"]
+        reviews = im.setdefault("code_reviews", [])
+        while len(reviews) < A.MAX_REVIEW_ROUNDS:
+            spent = im.get("cost_usd", 0)
+            if spent + 0.15 > IMPL_BUDGET_USD:
+                self._event(run, "implementation", "gate", "Code review skipped: the Phase 2 budget is used up")
+                break
+            rnd = len(reviews) + 1
+            self._stage(run, "implementation")
+            self._event(run, "implementation", "agent", f"Code Reviewer (sonnet) reviewing the real diff, round {rnd}")
+            prompt = json.dumps({
+                "round": rnd, "service": im["slice"]["module"],
+                "approved_steps": [{k: st[k] for k in ("n", "title", "description", "files", "new_files")}
+                                   for st in run["plan"]["steps"] if st["n"] in im["slice"]["steps"]],
+                "deferred_steps_not_expected": im["slice"]["deferred"],
+                "previous_issues": reviews[-1]["issues"] if reviews else [],
+            }, default=str)
+            out = self.code_reviewer(run, ws, prompt)
+            v, meta = out["verdict"], out["meta"]
+            im["cost_usd"] = round(im.get("cost_usd", 0) + (meta.get("cost_usd") or 0), 4)
+            reviews.append({"round": rnd, "verdict": v["verdict"], "issues": v.get("issues", []), "meta": meta})
+            status = "approved" if v["verdict"] == "APPROVED" else ("open-issues" if rnd >= A.MAX_REVIEW_ROUNDS else "rejected")
+            A.save(run, "code-review", self.data_dir, status)
+            self._event(run, "implementation", "review", f"Code Reviewer round {rnd} → {v['verdict']}"
+                        + (": " + "; ".join(f"{i.get('contract_id') or ''} {i['issue']}".strip() for i in v.get("issues", []))[:220]
+                           if v.get("issues") else ""), {"issues": v.get("issues", []), "meta": meta})
+            self.store.save_run(run)
+            if v["verdict"] == "APPROVED" or rnd >= A.MAX_REVIEW_ROUNDS:
+                break
+            fix = {"ok": False, "reason": f"code review round {rnd} rejected the change", "failures": [],
+                   "compile_errors": [], "review_issues": v.get("issues", [])}
+            if not self.step_repair(run, ws, fix, attempt=len(im.get("repairs", [])) + 1, label="Code review fixes"):
+                break
+
+    def _sdk_code_reviewer(self, run: dict, ws: ws_mod.Workspace, prompt: str) -> dict:
+        from .agent_tools import Tools
+        from .agentic.agents import code_review_spec
+        from .agentic.hooks import make_hooks
+        from .agentic.impl_tools import review_server
+        from .agentic.runner import SdkRunner
+        got: dict = {}
+        tools_obj = Tools(self.store, run["id"], runner=self.runner, compiler=self.compiler)
+        server, tools = review_server(tools_obj, run, lambda v: got.update(v))
+        hooks, pre = make_hooks("review", emit=lambda st, ty, msg, data: self.store.add_event(run["id"], st, ty, msg, data),
+                                stage_for=lambda: "implementation")
+        spec = code_review_spec(prompt, server, tools, hooks, pre)
+        spec.finished = lambda: bool(got)
+        res = (self.agent_runner or SdkRunner()).run(spec)
+        verdict = got or {"verdict": "REJECTED", "issues": [{"issue": f"the code review ended without a verdict ({res.subtype})"}]}
+        return {"verdict": verdict, "meta": {"model": spec.model, "cost_usd": res.cost_usd, "num_turns": res.turns,
+                                             "subtype": res.subtype}}
+
     # ── step 3: verification ───────────────────────────────────
     def _compile(self, root: Path, module: str) -> tuple[int, str]:
         from .testrunner import java_env
@@ -573,6 +607,8 @@ class Implementation:
                     f"{e['tests']} tests; actual {a['files']} files, {a['classes']} classes, {a['tests']} tests; "
                     f"{len(unexpected)} unplanned file(s), {len(not_done)} planned item(s) not done", pva)
         self._done(run, "graph_update")
+        from .agentic import artifacts as A
+        A.save(run, "test-report", self.data_dir, "approved" if im.get("verdict", {}).get("ok") else "open-issues")
         return pva
 
     # ── step 4: repair ─────────────────────────────────────────
@@ -591,6 +627,7 @@ class Implementation:
                              "approved_steps": run["implementation"]["slice"]["steps"],
                              "compile_errors": verdict["compile_errors"], "new_failures": verdict["failures"],
                              "reviewer_instructions": verdict.get("reviewer_instructions"),
+                             "code_review_issues": verdict.get("review_issues"),
                              "remaining_steps": verdict.get("remaining_steps"), "scope_flags": verdict.get("scope_flags"),
                              "your_earlier_summary": run["implementation"].get("agent", {}).get("result", {}).get("summary")})
         before = self._file_hashes(ws, run)
@@ -656,8 +693,10 @@ class Implementation:
         broken = {k: f"{v[0]} of {v[1]} tests already failing" for k, v in per_class.items() if v[0]}
         facts = module_facts(self.store.load_graph(), Path(run["implementation"]["worktree"]), mod)
         facts.pop("exception_handlers", None)  # the agent can read the file itself; keep the prompt small
+        contract = [{"id": r["id"], "text": r["text"]} for r in (run.get("requirements") or {}).get("requirements", [])]
         return json.dumps({
             "ticket": {"id": run["ticket_id"], "title": run["title"]},
+            "acceptance_contract": contract,
             "service": mod,
             "approved_steps": [{k: s[k] for k in ("n", "title", "description", "files", "new_files", "new_endpoints")} for s in steps],
             "deferred_steps_do_not_implement": sl["deferred"],
@@ -671,30 +710,36 @@ class Implementation:
             "module_facts": facts,
         })
 
-    def _claude_agent(self, run: dict, ws: ws_mod.Workspace, prompt: str, repair: bool = False) -> dict:
-        cfg_dir = self.data_dir / "agent" / run["id"]
-        cfg_dir.mkdir(parents=True, exist_ok=True)
-        cfg = cfg_dir / "mcp.json"
-        cfg.write_text(json.dumps({"mcpServers": {"ci": {
-            "command": sys.executable, "args": ["-I", str(Path(__file__).with_name("agent_tools.py"))],
-            "env": {"CI_DATA_DIR": str(self.data_dir), "CI_RUN_ID": run["id"], "PATH": os.environ.get("PATH", ""),
-                    **({"CI_JAVA_HOME": os.environ["CI_JAVA_HOME"]} if os.environ.get("CI_JAVA_HOME") else {})}}}}))
-        cmd = ["claude", "-p", "--model", AGENT_MODEL, "--tools", "", "--mcp-config", str(cfg), "--strict-mcp-config",
-               "--allowedTools", ",".join(f"mcp__ci__{t}" for t in AGENT_TOOLS), "--no-session-persistence",
-               "--output-format", "json", "--json-schema", json.dumps(AGENT_SCHEMA),
-               "--system-prompt", REPAIR_SYSTEM if repair else AGENT_SYSTEM,
-               "--max-budget-usd", str(REPAIR_BUDGET_USD if repair else AGENT_BUDGET_USD)]
-        p = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=2400, cwd=cfg_dir)
-        try:
-            d = json.loads(p.stdout)
-        except json.JSONDecodeError:
-            raise RuntimeError(f"agent produced no result: {(p.stdout or p.stderr)[-500:]}")
-        meta = {"model": AGENT_MODEL, "cost_usd": d.get("total_cost_usd"), "num_turns": d.get("num_turns"),
-                "duration_s": round((d.get("duration_ms") or 0) / 1000, 1), "subtype": d.get("subtype")}
-        res = d.get("structured_output") or {"summary": (str(d["result"])[:800] if d.get("result") else ""),
-                                             "steps_done": [], "steps_not_done": [], "tests_added": [],
-                                             "notes": [f"agent ended with {d.get('subtype')}"]}
-        return {"result": res, "meta": meta}
+    def _sdk_agent(self, run: dict, ws: ws_mod.Workspace, prompt: str, repair: bool = False) -> dict:
+        """One Claude Agent SDK session with the scope-guarded tools in-process. Repairs and follow-ups resume the
+        implementation session, so the agent keeps what it learned."""
+        from .agent_tools import Tools
+        from .agentic.agents import implementation_spec, repair_prompt
+        from .agentic.hooks import make_hooks
+        from .agentic.impl_tools import impl_server
+        from .agentic.runner import SdkRunner
+        from .scope import ScopeGuard
+        tools_obj = Tools(self.store, run["id"], runner=self.runner, compiler=self.compiler)   # same Maven/JDK as verification
+        server, tools = impl_server(tools_obj)
+        guard = ScopeGuard(self.store.load_graph(), run)
+        hooks, pre = make_hooks("implementation", emit=lambda st, ty, msg, data: self.store.add_event(run["id"], st, ty, msg, data),
+                                guard=guard)
+        im = run["implementation"]
+        resume = im.get("agent_session_id") if repair else None
+        spec = implementation_spec("repair" if repair else "implementation",
+                                   repair_prompt(json.loads(prompt)) if repair else prompt, server, tools, hooks, pre,
+                                   REPAIR_BUDGET_USD if repair else AGENT_BUDGET_USD, resume=resume)
+        res = (self.agent_runner or SdkRunner()).run(spec)
+        if not repair and res.session_id:
+            im["agent_session_id"] = res.session_id     # on the orchestrator's run object; saved with it
+        meta = {"model": spec.model, "cost_usd": res.cost_usd, "num_turns": res.turns, "subtype": res.subtype,
+                "session_id": res.session_id, "denials": res.denials}
+        # the agent reports in prose; done/not-done is always derived from the diff by the caller
+        result = {"summary": res.text[:800], "steps_done": [], "steps_not_done": [], "tests_added": [],
+                  "notes": [f"agent session ended with {res.subtype}"] if res.subtype != "success" else []}
+        if res.subtype != "success":
+            meta["subtype"] = "error_max_budget_usd" if "budget" in res.subtype else res.subtype
+        return {"result": result, "meta": meta}
 
     def audit_diff(self, run: dict, ws: ws_mod.Workspace) -> dict:
         g = self.store.load_graph()

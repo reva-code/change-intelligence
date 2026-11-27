@@ -17,7 +17,7 @@ from .github import GitHubRepo
 from .impact import Seed, analyze, coverage, _testable
 from .implement import Implementation
 from .indexer import Indexer
-from .llm import ClaudeCLI
+from .agentic.runner import SdkRunner
 from .pipeline import Pipeline, run_graph
 from .retrieval import Index
 from .store import Store
@@ -44,7 +44,7 @@ class Context:
         self.repo = GitHubRepo(s.repo_url, s.data / "repos", s.branch)
         self.indexer = Indexer(self.store, self.repo)
         self.boards = boards or (FixtureBoards(s.fixture) if s.boards == "fixture" else AzureBoards(s.ado_org, s.ado_project))
-        self.pipeline = Pipeline(self.store, llm or ClaudeCLI(), self.boards, self.repo.path, self.repo.slug,
+        self.pipeline = Pipeline(self.store, llm or SdkRunner(), self.boards, self.repo.path, self.repo.slug,
                                  blob_url=self.blob)
         from .publish import Publisher
         self.implementation = Implementation(self.store, self.repo.path, s.data / "worktrees", indexer=self.indexer,
@@ -82,6 +82,11 @@ class DecisionIn(BaseModel):
     comment: str | None = None
     actor: str | None = None
     post_to_ticket: bool = False
+
+
+class AnswersIn(BaseModel):
+    answers: dict[str, str]
+    actor: str | None = None
 
 
 class ImplementIn(BaseModel):
@@ -301,6 +306,24 @@ def create_app(ctx: Context | None = None) -> FastAPI:
             raise HTTPException(400, "decision must be approved or rejected")
         try:
             return ctx.pipeline.decide(rid, body.gate, body.decision, body.actor, body.comment, body.post_to_ticket)
+        except KeyError:
+            raise HTTPException(404, "run not found")
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+
+    @app.post("/runs/{rid}/resume", dependencies=[Depends(auth)])
+    def resume(rid: str, body: ImplementIn):
+        try:
+            return ctx.pipeline.resume(rid, body.actor)
+        except KeyError:
+            raise HTTPException(404, "run not found")
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+
+    @app.post("/runs/{rid}/answers", dependencies=[Depends(auth)])
+    def answers(rid: str, body: AnswersIn):
+        try:
+            return ctx.pipeline.answer(rid, body.answers, body.actor)
         except KeyError:
             raise HTTPException(404, "run not found")
         except ValueError as e:

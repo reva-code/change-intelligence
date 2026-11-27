@@ -22,24 +22,40 @@ Change Intelligence service (this repo, :8790)
   risk.py           explainable score; every point is attributed to a factor with evidence
   testrunner.py     Maven + Surefire, baseline per commit, new vs pre-existing failures
   retrieval.py      deterministic search + bounded context for the LLM
-  stages.py         LLM stage prompts, JSON schemas, validators (unknown node ids are dropped and logged)
+  stages.py         schemas + validators for what agents record (unknown node ids are dropped and reported)
   pipeline.py       orchestration, timeline events, approval gate, run graph for the UI
-  llm.py            `claude -p --json-schema --tools ""` (Claude subscription, no API key)
+  agentic/          Claude Agent SDK team: agents, skills wiring, tools, hooks, runner, documents
 ```
 
-## What is deterministic and what is the LLM
+## The AI: a BMAD-style agent team (Claude Agent SDK)
 
-| Stage | How |
-|---|---|
-| Ticket ingest | Azure DevOps REST |
-| Requirements, business → code vocabulary | LLM (structured output) |
-| Candidate retrieval | graph search (TF-IDF over identifiers, endpoint paths, enum constants) |
-| Seeds: what changes, what is new | LLM picks from candidates; validated against the graph |
-| Impact, affected tests, missing tests | graph traversal |
-| Implementation plan | LLM; files and nodes validated, edits outside the impact set flagged |
-| Test plan | test intelligence from the graph + LLM; must extend existing test classes/patterns |
-| Risk | deterministic factors |
-| Approval | human, recorded with the Backstage user identity |
+The analysis and the build are done by a team of agents run with the Claude Agent SDK on the user's own Claude
+Code login (no API key). Each role hands a document to the next; an adversarial reviewer sits between stages.
+
+| Step | Role | Model | Document |
+|---|---|---|---|
+| 1 | Validation agent: is the ticket clear? Blocking questions pause the run until answered in Backstage | Haiku | `validation.md` |
+| 2 | Analyst: acceptance contract C1..Cn, business term → code mapping | Haiku | `functional-spec.md` |
+| 3 | Architect: scope, impact (engine tools), ordered plan traced to C1..Cn | Sonnet | `technical-design.md` |
+| 4 | QA: test strategy per contract item, in existing test classes | Haiku | `test-strategy.md` |
+| ⇄ | Reviewer after 2, 3 and 4: APPROVED / REJECTED, max 2 rounds | Haiku | review rounds on each document |
+| gate | Human approval | | |
+| 5 | Coder: implements on the branch with scope-guarded tools | Sonnet | the diff |
+| 6 | Code Reviewer: reads the real diff, checks C1..Cn; rejected → coder fixes (same session), max 2 rounds | Sonnet | `code-review.md` |
+| 7 | Debug loop: tests vs the fingerprinted baseline, ≤ 2 repairs | Sonnet | `test-report.md` |
+| gate | Human clicks "Create pull request" | | |
+
+- **Orchestrator** (Haiku) follows the `bmad-workflow` skill and delegates to foreground subagents.
+- **Skills** (`.claude/skills/*/SKILL.md`) hold each role's playbook; only this project's settings load
+  (`setting_sources=["project"]`, `strict_mcp_config=True`: no personal MCP servers or connectors).
+- **Tools** are in-process MCP tools over the deterministic engine (`changeintel/agentic/*_tools.py`); `record_*`
+  tools validate against the code graph and render the documents. Built-in Bash/Read/Edit/Write/Web are off.
+- **Hooks** (`changeintel/agentic/hooks.py`): no code-changing tool before approval or in reviews; the scope guard
+  denies out-of-scope edits before they run; every subagent hand-off goes to the timeline.
+- **Limits**: per-session `max_budget_usd` and turn caps; a Claude usage limit pauses the run (`paused_limit`) and
+  "Resume" continues the same session. Early-stopping agents are nudged (≤ 2) to finish the workflow.
+- **Deterministic in code**: code graph, retrieval, impact, test intelligence, risk, baselines and failure
+  classification, branch/worktree, graph diff and planned-vs-actual, PR and Azure publishing.
 
 ## Graph model
 
@@ -89,7 +105,3 @@ cd ../ax-backstage/plugins/change-intel-backend && yarn backstage-cli package te
 cd ../change-intel && yarn backstage-cli package test --watchAll=false
 ```
 
-## Phase 2 (not built yet)
-
-Implementation on a branch/worktree behind the second gate, test execution compared with the recorded
-baseline (`testrunner.compare`), failure analysis and repair loop, PR creation, work-item update.

@@ -4,7 +4,7 @@ The agent runs as `claude -p --tools ""` (no built-in tools) with only these too
 the run's worktree; every write goes through the ScopeGuard; builds and tests run the fixed Maven commands
 here (never a free-form shell). Every call is written to the run's event log.
 
-Run: python agent_tools.py   (env: CI_DATA_DIR, CI_RUN_ID)
+Served in-process to the Claude Agent SDK by changeintel/agentic/impl_tools.py.
 """
 from __future__ import annotations
 
@@ -53,8 +53,7 @@ class Tools:
         self.calls += 1
         if self.calls > MAX_CALLS:
             return f"Tool budget of {MAX_CALLS} calls is used up. Stop and give your final summary now."
-        if self.calls == MAX_CALLS - 5:
-            self._next_warning = f"(note: 5 tool calls left of {MAX_CALLS}; finish the current step, compile, then summarise)"
+
         return None
 
     def _resolve(self, path: str) -> Path | None:
@@ -188,36 +187,3 @@ class Tools:
         d = self.ws.diff(files) if files else ""
         self._log("git_diff", f"{len(files)} file(s) changed", files=files)
         return (d[:15000] + ("\n... (truncated)" if len(d) > 15000 else "")) or "no changes"
-
-
-def _with_warning(t: "Tools", fn):
-    import functools
-
-    @functools.wraps(fn)
-    def wrapped(*a, **kw):
-        out = fn(*a, **kw)
-        w = getattr(t, "_next_warning", None)
-        if w:
-            t._next_warning = None
-            out = f"{out}\n{w}"
-        return out
-    return wrapped
-
-
-def serve() -> None:
-    from mcp.server.fastmcp import FastMCP
-    store = Store(Path(os.environ["CI_DATA_DIR"]) / "changeintel.db")
-    t = Tools(store, os.environ["CI_RUN_ID"])
-    m = FastMCP("ci")
-    m.tool()(_with_warning(t, t.read_file))
-    m.tool()(_with_warning(t, t.search_code))
-    m.tool()(_with_warning(t, t.search_graph))
-    m.tool()(_with_warning(t, t.apply_patch))
-    m.tool()(_with_warning(t, t.compile))
-    m.tool()(_with_warning(t, t.run_tests))
-    m.tool()(_with_warning(t, t.git_diff))
-    m.run()
-
-
-if __name__ == "__main__":
-    serve()

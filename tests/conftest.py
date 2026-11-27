@@ -179,3 +179,8 @@ def no_real_claude(monkeypatch):
             raise AssertionError("test tried to call the real claude CLI")
         return real(cmd, *a, **kw)
     monkeypatch.setattr(sp, "run", guarded)
+    from changeintel.agentic import runner as agent_runner
+
+    def no_sdk(self, spec):
+        raise AssertionError("test tried to start a real Claude Agent SDK session")
+    monkeypatch.setattr(agent_runner.SdkRunner, "run", no_sdk)

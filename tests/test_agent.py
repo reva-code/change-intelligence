@@ -350,3 +350,78 @@ def test_recheck_without_ai_and_prompt_names_broken_test_classes(indexed, tmp_pa
     run = store.get_run(out["id"])
     prompt = impl.agent_prompt(run, run["implementation"]["slice"], [])
     assert '"ProductServiceTest": "1 of 2 tests already failing"' in prompt
+
+
+def test_sdk_implementation_agent_hooks_and_resumed_repair(indexed, tmp_path):
+    from changeintel.agentic.runner import ScriptedRunner
+    store, repo, p, run = approved_run(indexed, tmp_path)
+    p.decide(run["id"], "analysis", "approved", "user:default/reviewer", None)
+    seen = {}
+
+    def implement(spec, call):
+        seen["impl_spec"] = spec
+        seen["blocked"] = call("apply_patch", {"path": "usage/src/main/java/x/use/UsageService.java",
+                                               "old_text": "public void record", "new_text": "void record"})
+        seen["ok"] = call("apply_patch", {"path": SVC, "old_text": "public void untestedHelper",
+                                          "new_text": "public Product pause(String id) { return get(id); }\n    public void untestedHelper"})
+        seen["compile"] = call("compile")
+        return "Implemented step 1.", 0.2
+
+    def repair(spec, call):
+        seen["repair_spec"] = spec
+        return "Fixed the failing test.", 0.05
+
+    def code_review(spec, call):
+        seen.setdefault("review_specs", []).append(spec)
+        seen["review_write"] = call("apply_patch", {"path": SVC, "old_text": "x", "new_text": "y"})
+        seen["review_diff"] = call("git_diff")
+        call("record_code_review", {"verdict": "APPROVED", "issues": []})
+        return "Approved.", 0.03
+
+    agent_runner = ScriptedRunner({"implementation": implement, "repair": repair, "code_review": code_review})
+    rounds = [[OLD, R("x.inv.ProductServiceTest", "ok", "failed", "fp-new")], [OLD, R("x.inv.ProductServiceTest", "ok")]]
+    state = {"n": 0}
+
+    def runner(root, module, tests=None):
+        if state["n"] == 0:
+            state["n"] += 1
+            return {"summary": {"exit_code": 0}, "results": [OLD, R("x.inv.ProductServiceTest", "ok")] if module == "inventory" else []}
+        res = rounds[0] if state["n"] < 3 else rounds[1]
+        if tests is None:
+            state["n"] += 1
+        return {"summary": {"exit_code": 0}, "results": res if module == "inventory" else []}
+
+    impl = Implementation(store, repo.path, tmp_path / "wt", runner, agent="claude", indexer=Indexer(store, repo),
+                          agent_runner=agent_runner)
+    impl.compiler = lambda root, m: (0, "")
+    out = impl.start(run["id"], "user:default/dev", background=False)
+    assert seen["blocked"]["denied"].startswith("BLOCKED by the scope guard")      # denied by the hook, never ran
+    assert "public void record" in (tmp_path / "wt" / run["id"] / "usage/src/main/java/x/use/UsageService.java").read_text()
+    assert seen["ok"].startswith("OK: updated") and seen["compile"] == "BUILD OK"
+    assert seen["impl_spec"].model == "sonnet" and "implement-approved-plan" in seen["impl_spec"].skills
+    assert seen["repair_spec"].resume == "scripted-implementation-1"                # repair continues the same session
+    im = out["implementation"]
+    assert im["agent"]["result"]["summary"] == "Implemented step 1."
+    assert im["cost_usd"] == 0.28 and im["verdict"]["ok"] is True and out["state"] == "ready_for_pr"
+    rs = seen["review_specs"][0]
+    assert rs.model == "sonnet" and "review-code" in rs.skills and "apply_patch" not in rs.tool_names
+    assert seen["review_write"]["denied"]                                          # reviewers never change code
+    assert "pause(String id)" in seen["review_diff"]                                # reviews the real diff
+    assert im["code_reviews"][0]["verdict"] == "APPROVED" and out["artifacts"]["code-review"]["status"] == "approved"
+    assert out["artifacts"]["test-report"]["status"] == "approved"
+
+
+def test_code_review_rejection_sends_the_coder_back_then_approves(indexed, tmp_path):
+    verdicts = iter([{"verdict": "REJECTED", "issues": [{"contract_id": "C2", "file": SVC, "issue": "limit not configurable"}]},
+                     {"verdict": "APPROVED", "issues": []}])
+    ok_rounds = [[OLD, R("x.inv.ProductServiceTest", "ok")]]
+    store, impl, out, state = _impl_with(indexed, tmp_path, ok_rounds)          # run once to set up a branch
+    run = store.get_run(out["id"]); run["state"] = "approved"; run["implementation"].pop("code_reviews", None)
+    store.save_run(run)
+    impl.code_reviewer = lambda run, ws, prompt: {"verdict": next(verdicts), "meta": {"cost_usd": 0.02}}
+    again = impl.start(out["id"], "user:default/dev", background=False)
+    im = again["implementation"]
+    assert [r["verdict"] for r in im["code_reviews"]] == ["REJECTED", "APPROVED"]
+    assert im["repairs"][-1]["trigger"]["review_issues"][0]["contract_id"] == "C2"   # coder got the issues
+    assert again["artifacts"]["code-review"]["status"] == "approved"
+    assert "Round 1: REJECTED" in again["artifacts"]["code-review"]["content"]

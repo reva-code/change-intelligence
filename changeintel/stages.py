@@ -1,4 +1,4 @@
-"""LLM stage definitions: system prompt, JSON schema, and a validator per stage.
+"""Schemas and validators for what the agent records (requirements, scope, plan, test plan).
 
 The model never sees the whole repository. Each stage receives a bounded, deterministic context
 (retrieved graph nodes, outlines, snippets) and must cite graph node IDs. Validators drop anything
@@ -17,11 +17,6 @@ BOOL = {"type": "boolean"}
 ARR = lambda item: {"type": "array", "items": item}
 ENUM = lambda *v: {"type": "string", "enum": list(v)}
 
-COMMON = """You are one stage in a deterministic-first software change pipeline for a Java/Spring Boot
-microservice repository. A static analyzer has already built a code graph; you are given excerpts of it.
-Rules: cite only node IDs that appear in the input. Do not invent files, classes or endpoints that exist;
-anything new must be declared as new. Prefer the repository's existing patterns.
-Be terse: one or two sentences per text field, no restating of the input, no preamble."""
 
 # ── 1. requirement extraction ─────────────────────────────────────────
 REQUIREMENTS_SCHEMA = S(
@@ -35,17 +30,7 @@ REQUIREMENTS_SCHEMA = S(
     assumptions=CAP(TXT(200), 6),
     open_questions=CAP(TXT(200), 6),
 )
-REQUIREMENTS_SYSTEM = COMMON + """
-Stage: requirement extraction. Turn the work item into atomic, testable requirements (ids R1, R2, ...).
-Map business vocabulary to the code vocabulary using the glossary (e.g. a business term may correspond to
-an entity or a lifecycle state with a different name). search_terms are identifiers or words likely to
-appear in class, method, endpoint or enum names (8-20 terms)."""
 
-
-def requirements_prompt(ticket: dict, glossary: dict) -> str:
-    t = {k: ticket.get(k) for k in ("id", "type", "title", "state", "priority", "tags", "description",
-                                     "acceptance_criteria", "related_ids", "comments")}
-    return f"WORK ITEM\n{json.dumps(t)}\n\nCODE GLOSSARY (from the graph)\n{json.dumps(glossary)}"
 
 
 # ── 2. scope / seed selection ─────────────────────────────────────────
@@ -57,25 +42,7 @@ SCOPE_SCHEMA = S(
                     uses_node_ids=ARR(STR)), 20),
     excluded=CAP(S(node_id=STR, reason=TXT(160)), 8),
 )
-SCOPE_SYSTEM = COMMON + """
-Stage: scope. From the candidate nodes, choose the SEEDS: existing nodes that must change, with the kind of
-change (behavior = same signature, different logic; signature = public signature or contract changes;
-schema = data shape / persisted fields change; add = node gets new members). Then list ADDITIONS: new
-methods, endpoints, fields, enum constants, classes or migrations, each attached to an existing
-parent_node_id (or to another addition's id). Addition ids are short slugs such as "pauseProduct" (no
-prefix). uses_node_ids: existing node ids (or addition ids) the new element will call or depend on; when new
-code calls another service over HTTP, cite that service's endpoint id from ENDPOINTS BY SERVICE. List important candidates you deliberately exclude. Keep the change minimal."""
 
-
-def scope_prompt(requirements: dict, candidates: list[dict], outlines: list[dict], glossary: dict,
-                 endpoints: dict[str, list[str]] | None = None) -> str:
-    slim = [{k: c[k] for k in ("id", "kind", "module", "matched")} for c in candidates]
-    return (f"REQUIREMENTS\n{json.dumps(requirements)}\n\n"
-            f"CANDIDATE NODES (ranked by deterministic search)\n{json.dumps(slim)}\n\n"
-            f"CLASS OUTLINES (methods, relations)\n{json.dumps(outlines)}\n\n"
-            f"SERVICES\n{json.dumps(glossary['services'])}\n\n"
-            f"ENDPOINTS BY SERVICE (cite these ids in uses_node_ids when new code calls another service)\n"
-            f"{json.dumps(endpoints or {})}")
 
 
 # ── 3. implementation plan ────────────────────────────────────────────
@@ -87,75 +54,8 @@ PLAN_SCHEMA = S(
     out_of_scope=CAP(TXT(160), 6),
     questions_for_reviewer=CAP(TXT(240), 6),
 )
-PLAN_SYSTEM = COMMON + """
-Stage: implementation plan. Produce ordered steps a developer (or a coding agent) can execute. Each step
-cites node_ids (existing ids, or "new:<addition id>" for planned additions), the existing files it edits
-(exact paths from the input) and any new files. Only touch files in the impact analysis unless a step
-explains why. new_endpoints use the form "VERB /path". Order steps so the code compiles after each one where
-possible (domain/state first, then service, then API, then cross-service consumers, then tests). Use the
-impact analysis to call out what could break, and the provided source to stay consistent with existing code.
-VERIFIED MODULE FACTS are ground truth: use the existing exception handler and error type, the next migration
-file name, the existing HTTP client beans and the config/client pattern other services already use to call the
-same target. Never plan to import a class that is internal to another service (see boundary_violations): call its
-HTTP API and use a local DTO or constant instead. questions_for_reviewer is only for genuine product or design
-decisions that the code cannot answer."""
 
 
-def plan_prompt(requirements: dict, scope: dict, impact_brief: dict, sources: dict[str, str],
-                facts: dict | None = None) -> str:
-    src = "\n\n".join(f"--- {path}\n{code}" for path, code in sources.items())
-    return (f"REQUIREMENTS\n{json.dumps(requirements)}\n\nSCOPE\n{json.dumps(scope)}\n\n"
-            f"IMPACT ANALYSIS (deterministic)\n{json.dumps(impact_brief)}\n\n"
-            f"VERIFIED MODULE FACTS (from the code graph; do not ask the reviewer about these)\n{json.dumps(facts or {})}\n\n"
-            f"SOURCE EXCERPTS\n{src}")
-
-
-# ── 3b. plan review after the impact set grew ─────────────────────────
-PLAN_REVIEW_SCHEMA = S(
-    step_updates=CAP(S(n=INT, description=TXT(600), files=ARR(STR), new_files=ARR(STR)), 14),
-    questions_for_reviewer=CAP(TXT(240), 6),
-    additional_risks=CAP(S(risk=TXT(240), severity=ENUM("high", "medium", "low"), mitigation=TXT(240), node_ids=ARR(STR)), 4),
-)
-PLAN_REVIEW_SYSTEM = COMMON + """
-Stage: plan review. The implementation plan below touches classes the scope stage had missed. Some are already
-analysed (the plan lists their files); others are only NAMED in the plan text. You get their real source.
-For each named class, decide from the step text and the source whether the step really edits it: if so, add
-its exact path to that step's files; if the step only uses, calls, throws or returns it, leave it out. Return ONLY what must change:
-step_updates for steps whose description or files should be corrected given the real code (n = step number,
-full replacement description; list the exact path of every added class the step edits in files), the full revised questions_for_reviewer list (drop any question the provided
-source or VERIFIED MODULE FACTS answer; keep genuine product/design decisions), and additional_risks the newly
-analysed code reveals (e.g. new downstream consumers). Empty lists are fine."""
-
-
-def plan_review_prompt(plan: dict, expanded: list[dict], impact_delta: dict, sources: dict[str, str], facts: dict) -> str:
-    src = "\n\n".join(f"--- {path}\n{code}" for path, code in sources.items())
-    steps = [{k: s[k] for k in ("n", "title", "description", "files", "new_files")} for s in plan["steps"]]
-    return (f"PLAN STEPS\n{json.dumps(steps)}\n\nCURRENT QUESTIONS FOR REVIEWER\n{json.dumps(plan['questions_for_reviewer'])}\n\n"
-            f"CLASSES ADDED TO THE ANALYSIS BY THE PLAN\n{json.dumps(expanded)}\n\n"
-            f"IMPACT CHANGE AFTER RE-ANALYSIS\n{json.dumps(impact_delta)}\n\n"
-            f"VERIFIED MODULE FACTS\n{json.dumps(facts)}\n\nSOURCE OF THE ADDED CLASSES\n{src}")
-
-
-def apply_plan_review(plan: dict, review: dict, g) -> tuple[dict, dict]:
-    files_in_graph = {n.file for n in g.nodes.values() if n.kind == "file"}
-    by_n = {s["n"]: s for s in plan["steps"]}
-    updated, unknown = [], []
-    for u in review["step_updates"]:
-        st = by_n.get(u["n"])
-        if st is None:
-            unknown.append(u["n"])
-            continue
-        if u["description"]:
-            st["description"] = u["description"]
-        st["files"] = sorted(set(st["files"]) | {f for f in u["files"] if f in files_in_graph})
-        st["new_files"] = sorted(set(st["new_files"]) | set(u["new_files"]) | {f for f in u["files"] if f not in files_in_graph})
-        st["revised"] = True
-        updated.append(u["n"])
-    before = list(plan["questions_for_reviewer"])
-    plan["questions_for_reviewer"] = review["questions_for_reviewer"]
-    plan["risks"] += [{**r, "node_ids": [n for n in r["node_ids"] if n in g.nodes]} for r in review["additional_risks"]]
-    return plan, {"steps_updated": updated, "unknown_steps": unknown, "questions_before": before,
-                  "questions_after": plan["questions_for_reviewer"], "risks_added": len(review["additional_risks"])}
 
 
 # ── 4. test plan ──────────────────────────────────────────────────────
@@ -167,19 +67,7 @@ TESTPLAN_SCHEMA = S(
     rerun=CAP(STR, 40),
     not_covered=CAP(S(what=TXT(160), why=TXT(160)), 6),
 )
-TESTPLAN_SYSTEM = COMMON + """
-Stage: test plan. Inspect the existing tests first and extend them: put new cases into existing test
-classes when one exists for the target (test_class = its node id, test_class_exists = true) and name the
-existing test whose pattern you follow (follows_pattern_of = a test method node id). Only propose a new
-test class when none fits. Cover every requirement, every planned addition, and every MISSING-TEST
-warning that the change touches. target = node id or "new:<addition id>". rerun = existing test method ids
-that should be executed as regression. Note known baseline failures; do not plan to "fix" them."""
 
-
-def testplan_prompt(requirements: dict, scope: dict, plan: dict, test_intel: dict) -> str:
-    return (f"REQUIREMENTS\n{json.dumps(requirements)}\n\nSCOPE\n{json.dumps(scope)}\n\n"
-            f"PLAN STEPS\n{json.dumps([{k: s[k] for k in ('n', 'title', 'node_ids')} for s in plan['steps']])}\n\n"
-            f"TEST INTELLIGENCE (deterministic)\n{json.dumps(test_intel)}")
 
 
 # ── validators ────────────────────────────────────────────────────────
