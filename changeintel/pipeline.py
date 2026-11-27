@@ -251,13 +251,18 @@ class Pipeline:
         if resume_prompt is None:
             self._event(run, "requirements", "agent", "BMAD team started: orchestrator (" + spec.model + "), "
                         + ", ".join(f"{k} ({v.model})" for k, v in spec.agents.items()) + f"; budget ${spec.max_budget_usd:.2f}")
+        started = time.time()
         res = self.runner.run(spec)
+        from .tracing import phase_cost, record_session
+        _, added = record_session(run, res, "analysis", "orchestrator", spec.model, started, resumed=bool(spec.resume))
+        total = phase_cost(run, "analysis")
         run["agent_session"] = {"session_id": res.session_id or session.get("session_id"), "subtype": res.subtype,
                                 "turns": res.turns + int(session.get("turns") or 0),
-                                "cost_usd": round(res.cost_usd + spent, 4), "summary": res.text[:2000], "denials": res.denials}
+                                "cost_usd": round(total, 4), "summary": res.text[:2000], "denials": res.denials}
         run["llm_cost_usd"] = run["agent_session"]["cost_usd"]
         self._event(run, run.get("stage") or "risk", "llm", f"Agent session ended: {res.subtype}, {res.turns} turns, "
-                    f"${res.cost_usd:.2f}", {"meta": {"model": spec.model, "cost_usd": res.cost_usd, "turns": res.turns}})
+                    f"${added:.2f}", {"meta": {"model": spec.model, "cost_usd": added, "turns": res.turns,
+                                               "session_id": res.session_id}})
         from .agentic.runner import usage_limited
         limit = usage_limited(res.text)
         if limit and not run.get("analysis_finished"):

@@ -25,6 +25,8 @@ Change Intelligence service (this repo, :8790)
   stages.py         schemas + validators for what agents record (unknown node ids are dropped and reported)
   pipeline.py       orchestration, timeline events, approval gate, run graph for the UI
   agentic/          Claude Agent SDK team: agents, skills wiring, tools, hooks, runner, documents
+  transcripts.py    reads the SDK's own session transcripts (every turn, tool call, subagent, token and cost)
+  tracing.py        per-ticket traces in Langfuse + the cost/steps breakdown Backstage shows
 ```
 
 ## The AI: a BMAD-style agent team (Claude Agent SDK)
@@ -57,6 +59,26 @@ Code login (no API key). Each role hands a document to the next; an adversarial 
   "Resume" continues the same session. Early-stopping agents are nudged (≤ 2) to finish the workflow.
 - **Deterministic in code**: code graph, retrieval, impact, test intelligence, risk, baselines and failure
   classification, branch/worktree, graph diff and planned-vs-actual, PR and Azure publishing.
+
+## Observability: Langfuse, per ticket
+
+Every run is traced to the self-hosted Langfuse on http://localhost:3100 (shared with Agent Factory, its own
+project "Change Intelligence"). Keys: `~/.ax-demo-secrets/langfuse-change-intel.env` (or `LANGFUSE_*` env vars).
+
+- **Session `ticket-<n>`** groups everything ever done for a work item; inside it one **trace per run phase**
+  (`#14 analysis · <run>`, `#14 implementation · <run>`).
+- Inside a trace: the engine's stages and timeline events, human actions (`human · …`, attributed to the Backstage
+  user), and each agent session with its **subagents, model turns (full input/output, tokens, cost) and tool calls**.
+- Built from what the engine keeps plus the SDK's transcripts (`~/.claude/projects/<this dir>/<session>.jsonl`),
+  so old runs are back-filled the same way: `python -m changeintel export-traces [--run ID] [--force]`.
+  While the service runs, each run is re-sent a few seconds after its timeline moves; only new or changed
+  observations are sent. Tracing never blocks a run. Secrets are masked; `CI_LANGFUSE=off` disables it.
+- Cost is **API-equivalent** (runs use the Claude subscription): Claude Code's own per-model cost, shared over the
+  turns by tokens, so it always adds up to what Claude Code reported. Runs made with the earlier claude CLI pipeline
+  have cost, model and result per call, without turn-level detail.
+- Backstage: run view → **Cost & steps** (per agent, every step in order, links to the traces); main page →
+  **Spending** (total, by model, per ticket). API: `GET /costs`, `GET /runs/{id}/costs`, `POST /observability/export`.
+  CLI: `python -m changeintel costs`.
 
 ## Graph model
 

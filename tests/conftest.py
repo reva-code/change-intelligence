@@ -169,8 +169,11 @@ def indexed(tmp_path, mini_repo):
 
 
 @pytest.fixture(autouse=True)
-def no_real_claude(monkeypatch):
-    """Tests must never call the real claude CLI (it spends the user's subscription)."""
+def no_real_claude(monkeypatch, tmp_path_factory):
+    """Tests must never call the real claude CLI (it spends the user's subscription), never send anything to
+    Langfuse and never read the real SDK transcripts."""
+    monkeypatch.setenv("CI_LANGFUSE", "off")
+    monkeypatch.setenv("CI_TRANSCRIPTS_DIR", str(tmp_path_factory.mktemp("transcripts")))
     import subprocess as sp
     real = sp.run
 

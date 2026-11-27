@@ -111,6 +111,10 @@ def create_app(ctx: Context | None = None) -> FastAPI:
     ctx = ctx or Context(Settings())
     app = FastAPI(title="Change Intelligence", version="0.1.0")
     app.state.ctx = ctx
+    from . import tracing
+    if tracing.settings() is not None and not getattr(ctx, "exporter", None):
+        ctx.exporter = tracing.LiveExporter(ctx.store)       # every timeline event -> the run is re-sent to Langfuse
+        ctx.store.listeners.append(ctx.exporter.notify)
 
     def auth(x_ci_token: str | None = Header(default=None)):
         if ctx.s.token and x_ci_token != ctx.s.token:
@@ -278,6 +282,30 @@ def create_app(ctx: Context | None = None) -> FastAPI:
         if not r:
             raise HTTPException(404, "run not found")
         return run_graph(ctx.store.load_graph(), r, ctx.blob)
+
+    # ── cost and Langfuse traces ───────────────────────────────
+    @app.get("/costs", dependencies=[Depends(auth)])
+    def costs():
+        """Spending across all runs and per ticket (API-equivalent; runs use the Claude subscription)."""
+        return tracing.cost_overview(ctx.store)
+
+    @app.get("/runs/{rid}/costs", dependencies=[Depends(auth)])
+    def run_costs(rid: str):
+        """Per-agent cost, tokens and the ordered steps of one run, with links to its Langfuse traces."""
+        if not ctx.store.get_run(rid):
+            raise HTTPException(404, "run not found")
+        return tracing.public_summary(tracing.build_run(ctx.store, rid, tracing.load_runs(ctx.store)))
+
+    @app.post("/observability/export", dependencies=[Depends(auth)])
+    def export_traces(run_id: str | None = None, force: bool = False):
+        """(Re)send one run, or every run, to Langfuse. Safe to repeat: ids are stable, so traces are updated."""
+        if tracing.settings() is None:
+            raise HTTPException(409, "Langfuse is not configured")
+        if run_id:
+            if not ctx.store.get_run(run_id):
+                raise HTTPException(404, "run not found")
+            return [tracing.export_run(ctx.store, run_id, force=force)]
+        return tracing.export_all(ctx.store, force=force)
 
     @app.get("/runs/{rid}/events", dependencies=[Depends(auth)])
     def events(rid: str, after: int = 0):

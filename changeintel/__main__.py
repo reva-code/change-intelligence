@@ -1,4 +1,4 @@
-"""CLI: python -m changeintel {serve,index,baseline,create-demo-ticket,impact}"""
+"""CLI: python -m changeintel {serve,index,baseline,create-demo-ticket,impact,export-traces,costs}"""
 from __future__ import annotations
 
 import argparse
@@ -16,6 +16,9 @@ def main(argv=None):
     sub.add_parser("create-demo-ticket")
     cat = sub.add_parser("catalog", help="write Backstage catalog entities generated from the graph"); cat.add_argument("out")
     q = sub.add_parser("impact", help="what is affected if I change NODE?"); q.add_argument("query"); q.add_argument("--change", default="modify")
+    ex = sub.add_parser("export-traces", help="send runs (all, or --run ID) to Langfuse; safe to repeat")
+    ex.add_argument("--run"); ex.add_argument("--force", action="store_true", help="send everything again")
+    sub.add_parser("costs", help="print spending per ticket")
     a = p.parse_args(argv)
 
     from .api import Context, Settings, create_app
@@ -41,6 +44,24 @@ def main(argv=None):
         t = json.loads((Path(__file__).resolve().parent.parent / "fixtures" / "demo_ticket.json").read_text())
         w = ctx.boards.create(t["type"], t["title"], t["description"], t["acceptance_criteria"], t["priority"], t["tags"])
         print(json.dumps({"id": w["id"], "title": w["title"], "url": w["url"]}, indent=1))
+    elif a.cmd == "export-traces":
+        from . import tracing
+        if tracing.settings() is None:
+            sys.exit("Langfuse is not configured (see changeintel/tracing.py)")
+        runs = tracing.load_runs(ctx.store)
+        ids = [a.run] if a.run else [r["id"] for r in sorted(runs, key=lambda r: r["created_at"])]
+        for rid in ids:
+            r = tracing.export_run(ctx.store, rid, runs, force=a.force)
+            print(f"run {rid}  ticket #{r['ticket_id']:<5} {r['observations']:5} observations ({r['sent']:4} new/changed sent)"
+                  f"  ${r['cost_usd']:.4f}")
+    elif a.cmd == "costs":
+        from . import tracing
+        ov = tracing.cost_overview(ctx.store)
+        print(f"Total ${ov['total_usd']:.2f} over {ov['runs']} runs ({ov['cost_basis']})  by model: "
+              + ", ".join(f"{m} ${c:.2f}" for m, c in ov["by_model"].items()))
+        for t in ov["tickets"]:
+            print(f"  #{t['ticket_id']:<5} ${t['cost_usd']:7.4f}  (analysis ${t['analysis_usd']:.4f}, implementation "
+                  f"${t['implementation_usd']:.4f})  {t['runs']} run(s)  {t['title'][:60]}")
     elif a.cmd == "catalog":
         from .catalog import write_catalog
         print(write_catalog(ctx.store.load_graph(), ctx.repo, Path(a.out)))

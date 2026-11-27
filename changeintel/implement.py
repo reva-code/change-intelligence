@@ -470,10 +470,13 @@ class Implementation:
                                 stage_for=lambda: "implementation")
         spec = code_review_spec(prompt, server, tools, hooks, pre)
         spec.finished = lambda: bool(got)
+        started = time.time()
         res = (self.agent_runner or SdkRunner()).run(spec)
+        from .tracing import record_session
+        _, added = record_session(run, res, "implementation", "code-reviewer", spec.model, started)
         verdict = got or {"verdict": "REJECTED", "issues": [{"issue": f"the code review ended without a verdict ({res.subtype})"}]}
-        return {"verdict": verdict, "meta": {"model": spec.model, "cost_usd": res.cost_usd, "num_turns": res.turns,
-                                             "subtype": res.subtype}}
+        return {"verdict": verdict, "meta": {"model": spec.model, "cost_usd": added, "num_turns": res.turns,
+                                             "subtype": res.subtype, "session_id": res.session_id}}
 
     # ── step 3: verification ───────────────────────────────────
     def _compile(self, root: Path, module: str) -> tuple[int, str]:
@@ -729,10 +732,13 @@ class Implementation:
         spec = implementation_spec("repair" if repair else "implementation",
                                    repair_prompt(json.loads(prompt)) if repair else prompt, server, tools, hooks, pre,
                                    REPAIR_BUDGET_USD if repair else AGENT_BUDGET_USD, resume=resume)
+        started = time.time()
         res = (self.agent_runner or SdkRunner()).run(spec)
         if not repair and res.session_id:
             im["agent_session_id"] = res.session_id     # on the orchestrator's run object; saved with it
-        meta = {"model": spec.model, "cost_usd": res.cost_usd, "num_turns": res.turns, "subtype": res.subtype,
+        from .tracing import record_session
+        _, added = record_session(run, res, "implementation", "coder", spec.model, started, resumed=bool(resume))
+        meta = {"model": spec.model, "cost_usd": added, "num_turns": res.turns, "subtype": res.subtype,
                 "session_id": res.session_id, "denials": res.denials}
         # the agent reports in prose; done/not-done is always derived from the diff by the caller
         result = {"summary": res.text[:800], "steps_done": [], "steps_not_done": [], "tests_added": [],

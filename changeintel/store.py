@@ -193,6 +193,7 @@ class Store:
         with self.conn() as c:
             c.executescript(SCHEMA)
         self._graph_cache: Graph | None = None
+        self.listeners: list = []          # called with run_id after every timeline event (e.g. the Langfuse exporter)
 
     def conn(self) -> sqlite3.Connection:
         c = getattr(self._local, "conn", None)
@@ -319,6 +320,11 @@ class Store:
         with self.conn() as c:
             cur = c.execute("INSERT INTO events (run_id, ts, stage, type, message, data) VALUES (?,?,?,?,?,?)",
                             (run_id, ts, stage, type_, message, json.dumps(data or {}, default=str)))
+        for listener in self.listeners:
+            try:
+                listener(run_id)
+            except Exception:
+                pass
         return {"id": cur.lastrowid, "run_id": run_id, "ts": ts, "stage": stage, "type": type_, "message": message, "data": data or {}}
 
     def events(self, run_id: str, after: int = 0) -> list[dict]:
