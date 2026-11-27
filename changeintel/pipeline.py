@@ -232,7 +232,10 @@ class Pipeline:
             run["ticket"], run["title"] = ticket, ticket["title"]
             self._event(run, "ticket", "ticket", f"Work item #{ticket['id']} received: {ticket['title']}",
                         {"state": ticket.get("state"), "priority": ticket.get("priority"), "url": ticket.get("url")})
+            from .agentic import artifacts as A
+            art = A.save(run, "ticket", Path(self.store.path).parent, "received")
             run["stages"]["ticket"].update({"status": "done", "finished": time.time()})
+            self._event(run, "ticket", "ticket", f"Saved {Path(art['file']).name}", {"file": art["file"]})
             self.store.save_run(run)
 
         ctx = AnalysisContext(self.store, run, self.repo_root, self.ci_status_fn)

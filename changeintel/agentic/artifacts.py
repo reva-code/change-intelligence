@@ -10,8 +10,8 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-ORDER = ["validation", "functional-spec", "technical-design", "test-strategy", "code-review", "test-report"]
-TITLES = {"validation": "Validation", "functional-spec": "Functional specification",
+ORDER = ["ticket", "validation", "functional-spec", "technical-design", "test-strategy", "code-review", "test-report"]
+TITLES = {"ticket": "Work item (as received from Azure DevOps)", "validation": "Validation", "functional-spec": "Functional specification",
           "technical-design": "Technical design", "test-strategy": "Test strategy",
           "code-review": "Code review", "test-report": "Test report"}
 MAX_REVIEW_ROUNDS = 2
@@ -26,6 +26,19 @@ def _short(nid: str) -> str:
 def render(name: str, run: dict) -> str:
     t = run.get("ticket") or {}
     head = f"# {TITLES[name]}\n\nWork item #{run['ticket_id']}: {t.get('title', '')}\n\n"
+    if name == "ticket":
+        lines = [f"# Work item #{run['ticket_id']}: {t.get('title', '')}", "",
+                 f"- **Type:** {t.get('type') or '-'}", f"- **State:** {t.get('state') or '-'}",
+                 f"- **Priority:** {t.get('priority') or '-'}", f"- **Tags:** {', '.join(t.get('tags') or []) or '-'}",
+                 f"- **Link:** {t.get('url') or '-'}", f"- **Fetched for run:** {run['id']}", "",
+                 "## Description", "", t.get("description") or "-", "",
+                 "## Acceptance criteria", "", t.get("acceptance_criteria") or "-", ""]
+        if t.get("related_ids"):
+            lines += ["## Related work items", "", ", ".join(f"#{i}" for i in t["related_ids"]), ""]
+        if t.get("comments"):
+            lines += ["## Comments", ""] + [f"- **{c.get('author')}** ({(c.get('date') or '')[:10]}): {c.get('text')}"
+                                            for c in t["comments"]] + [""]
+        return "\n".join(lines)
     if name == "validation":
         v = run.get("validation") or {}
         out = head + f"**Verdict:** {v.get('verdict', '?')}\n\n"
@@ -115,7 +128,9 @@ def save(run: dict, name: str, data_dir: Path | None = None, status: str | None 
     if data_dir is not None:
         d = data_dir / "runs" / run["id"]
         d.mkdir(parents=True, exist_ok=True)
-        (d / f"{name}.md").write_text(art["content"] + _reviews_md(art))
+        fname = f"ticket-{run['ticket_id']}.md" if name == "ticket" else f"{name}.md"
+        art["file"] = str(d / fname)
+        (d / fname).write_text(art["content"] + _reviews_md(art))
     return art
 
 

@@ -113,7 +113,10 @@ def test_agent_analysis_records_everything_and_stops_at_the_gate(indexed, tmp_pa
     assert o["review_spec_3"].startswith("ERROR: functional-spec already had 2 review rounds")
     assert "record these first: test_plan" in o["early_finish"]
     arts = run["artifacts"]
-    assert {n: a["status"] for n, a in arts.items()} == {"validation": "approved", "functional-spec": "approved",
+    ticket_file = Path(store.path).parent / "runs" / run["id"] / "ticket-7.md"
+    assert ticket_file.exists() and ticket_file.read_text().startswith("# Work item #7: Pause a subscription")
+    assert "## Acceptance criteria" in ticket_file.read_text() and arts["ticket"]["status"] == "received"
+    assert {n: a["status"] for n, a in arts.items() if n != "ticket"} == {"validation": "approved", "functional-spec": "approved",
                                                         "technical-design": "approved", "test-strategy": "approved"}
     assert "**R1** (functional): pause" in arts["functional-spec"]["content"]
     assert arts["functional-spec"]["reviews"][0]["issues"] == ["C1: error behaviour missing"]
