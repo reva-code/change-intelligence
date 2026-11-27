@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from changeintel.agentic.agents import FAST, STRONG, analysis_agents
+from changeintel.agentic.agents import AgentFileError, analysis_agents, load_agent
 from changeintel.agentic.runner import PROJECT_ROOT, ScriptedRunner, SdkRunner
 from changeintel.azure import FixtureBoards
 from changeintel.pipeline import Pipeline, run_graph
@@ -185,8 +185,10 @@ def test_agent_setup_models_skills_and_isolation(indexed, tmp_path):
     p.start(7, background=False)
     spec = p.runner.specs[0]
     agents = analysis_agents()
-    assert spec.model == FAST and {k: a.model for k, a in agents.items()} == {
-        "validator": FAST, "analyst": FAST, "architect": STRONG, "qa": FAST, "reviewer": FAST}
+    assert spec.model == "haiku" and {k: a.model for k, a in agents.items()} == {
+        "validator": "haiku", "analyst": "haiku", "architect": "sonnet", "qa": "haiku", "reviewer": "haiku"}
+    assert load_agent("coder").model == "sonnet" and load_agent("code-reviewer").model == "sonnet"
+    assert agents["analyst"].prompt.startswith("You are the Analyst")              # instructions come from agents/analyst.md
     assert all(a.background is False for a in agents.values())            # foreground: the orchestrator waits
     assert spec.max_budget_usd <= 1.0
     for name in [*spec.skills, *(s for a in agents.values() for s in (a.skills or []))]:
@@ -199,7 +201,7 @@ def test_agent_setup_models_skills_and_isolation(indexed, tmp_path):
     for a in agents.values():
         assert set(a.tools) <= set(opts.allowed_tools), a.description[:30]
     assert "mcp__ci__validate_ticket" in opts.allowed_tools and "mcp__ci__apply_patch" not in opts.allowed_tools
-    assert opts.max_budget_usd == spec.max_budget_usd and opts.model == FAST
+    assert opts.max_budget_usd == spec.max_budget_usd and opts.model == "haiku"
 
 
 def test_api_end_to_end(indexed, tmp_path, monkeypatch):
@@ -287,3 +289,37 @@ def test_usage_limit_pauses_the_run_and_resume_continues_the_session(indexed, tm
         p.answer(run["id"], {}, "u", background=False)       # a limit pause is not waiting for answers
     done = p.resume(run["id"], "user:default/dev", background=False)
     assert done["state"] == "awaiting_approval" and p.runner.specs[1].resume == "scripted-analysis-1"
+
+
+def _agent_file(d, fname, **over):
+    meta = {"name": fname, "kind": "subagent", "description": "d", "model": "haiku",
+            "tools": ["get_ticket"], "skills": ["validate-ticket"], "max_turns": 5}
+    meta.update(over)
+    import yaml
+    (d / f"{fname}.md").write_text("---\n" + yaml.safe_dump(meta) + "---\nDo the job.\n")
+
+
+def test_agent_files_are_validated_with_clear_errors(tmp_path):
+    _agent_file(tmp_path, "analyst")
+    a = load_agent("analyst", tmp_path)
+    assert a.tools == ["get_ticket"] and a.instructions == "Do the job."
+    _agent_file(tmp_path, "analyst", model="gpt-4")
+    with pytest.raises(AgentFileError, match="model 'gpt-4'"):
+        load_agent("analyst", tmp_path)
+    _agent_file(tmp_path, "analyst", tools=["apply_patch"])            # planning roles may not edit code
+    with pytest.raises(AgentFileError, match="not-allowed tools \\['apply_patch'\\]"):
+        load_agent("analyst", tmp_path)
+    _agent_file(tmp_path, "analyst", skills=["no-such-skill"])
+    with pytest.raises(AgentFileError, match="skills not found"):
+        load_agent("analyst", tmp_path)
+    _agent_file(tmp_path, "analyst", name="other")
+    with pytest.raises(AgentFileError, match="must match the file name"):
+        load_agent("analyst", tmp_path)
+    _agent_file(tmp_path, "code-reviewer", kind="main", tools=["git_diff", "apply_patch"])   # reviewers stay read-only
+    with pytest.raises(AgentFileError, match="apply_patch"):
+        load_agent("code-reviewer", tmp_path)
+
+
+def test_all_shipped_agent_files_load():
+    for name in ["orchestrator", "validator", "analyst", "architect", "qa", "reviewer", "coder", "code-reviewer"]:
+        load_agent(name)
