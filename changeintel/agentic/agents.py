@@ -20,7 +20,7 @@ from claude_agent_sdk import AgentDefinition
 from .runner import PROJECT_ROOT, SessionSpec
 
 AGENTS_DIR = Path(os.environ.get("CI_AGENTS_DIR", PROJECT_ROOT / "agents"))
-SKILLS_DIR = PROJECT_ROOT / ".claude" / "skills"
+SKILLS_DIR = PROJECT_ROOT / "skills"      # visible folder; .claude/skills is a link to it (where the SDK looks)
 MODELS = {"haiku", "sonnet", "opus"}
 SUBAGENTS = ["validator", "analyst", "architect", "qa", "reviewer"]
 ANALYSIS_BUDGET_USD = float(os.environ.get("CI_ANALYSIS_BUDGET_USD", "1.0"))
@@ -76,7 +76,7 @@ def load_agent(name: str, agents_dir: Path | None = None) -> AgentFile:
         problems.append(f"unknown or not-allowed tools {unknown}; allowed: {sorted(TOOLSETS.get(name, set()))}")
     missing = [s for s in a.skills if not (SKILLS_DIR / s / "SKILL.md").exists()]
     if missing:
-        problems.append(f"skills not found in .claude/skills: {missing}")
+        problems.append(f"skills not found in skills/: {missing}")
     if not a.instructions:
         problems.append("instructions (the text under the header) are empty")
     if not 1 <= a.max_turns <= 100:

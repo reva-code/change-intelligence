@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent   # holds .claude/skills
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent   # holds skills/ (and the .claude/skills link to it)
 LIMIT_RE = __import__("re").compile(r"hit your .{0,20}limit|usage limit|session limit|rate limit|resets \d", __import__("re").I)
 
 

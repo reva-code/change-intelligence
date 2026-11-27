@@ -46,7 +46,8 @@ Code login (no API key). Each role hands a document to the next; an adversarial 
 | gate | Human clicks "Create pull request" | | |
 
 - **Orchestrator** (Haiku) follows the `bmad-workflow` skill and delegates to foreground subagents.
-- **Skills** (`.claude/skills/*/SKILL.md`) hold each role's playbook; only this project's settings load
+- **Agents** (`agents/*.md`, one file per role: model, tools, skills, instructions) and **skills**
+  (`skills/*/SKILL.md`, each role's playbook; `.claude/skills` is a link to it, which is where the SDK looks); only this project's settings load
   (`setting_sources=["project"]`, `strict_mcp_config=True`: no personal MCP servers or connectors).
 - **Tools** are in-process MCP tools over the deterministic engine (`changeintel/agentic/*_tools.py`); `record_*`
   tools validate against the code graph and render the documents. Built-in Bash/Read/Edit/Write/Web are off.

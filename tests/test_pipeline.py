@@ -192,7 +192,8 @@ def test_agent_setup_models_skills_and_isolation(indexed, tmp_path):
     assert all(a.background is False for a in agents.values())            # foreground: the orchestrator waits
     assert spec.max_budget_usd <= 1.0
     for name in [*spec.skills, *(s for a in agents.values() for s in (a.skills or []))]:
-        assert (PROJECT_ROOT / ".claude" / "skills" / name / "SKILL.md").exists(), name
+        assert (PROJECT_ROOT / "skills" / name / "SKILL.md").exists(), name
+        assert (PROJECT_ROOT / ".claude" / "skills" / name / "SKILL.md").exists(), name   # the link the SDK reads
     opts = SdkRunner.build_options(spec)
     assert opts.strict_mcp_config is True and opts.setting_sources == ["project"]
     assert set(opts.tools) <= {"Skill", "Task"}

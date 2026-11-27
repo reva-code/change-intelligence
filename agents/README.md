@@ -9,7 +9,7 @@ One file per agent. The YAML header is the agent's settings; the text below it i
 | `description` | when the orchestrator should use it (subagents) |
 | `model` | `haiku`, `sonnet` or `opus` |
 | `tools` | the ci tools it may use (see changeintel/agentic/*_tools.py); `Skill` is added automatically |
-| `skills` | playbooks from `.claude/skills/` it may load |
+| `skills` | playbooks from `skills/` it may load |
 | `max_turns` | turn limit |
 
 Edit a file and the next run uses it; no code changes. The files are checked when loaded: unknown tools, unknown
