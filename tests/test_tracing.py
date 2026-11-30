@@ -98,6 +98,8 @@ def test_build_run_groups_by_ticket_with_costs_steps_and_humans(tmp_path):
     assert all(o["parent"] is None for o in roots) and len({o["trace_id"] for o in roots}) == 2
     assert all(o["trace"]["metadata"]["run_no"] == 1 and "run 1" in o["trace"]["tags"] for o in roots)
     assert not any(o["type"] == "event" for o in obs)                           # no run timeline trace
+    by_trace = {o["trace_id"]: o["trace"]["name"] for o in roots}
+    assert all(o.get("trace_name") == by_trace[o["trace_id"]] for o in obs if not o.get("trace"))  # every step named
     assert {o["trace_id"] for o in obs} == {o["trace_id"] for o in roots}         # every observation is in one of them
     assert all(o["trace"]["user"] == "user:default/po" for o in roots)        # the first human who acted
     orch = next(o for o in roots if o["name"] == "orchestrator")

@@ -368,10 +368,16 @@ def build_run(store, run_id: str, all_runs: list[dict] | None = None, directory:
             st_.setdefault("trace_id", t_id)
         add_trace(t_id, name, "agent-session", label, pname, status, sess.start, sess.end, sess.cost_usd, reason)
 
+    # every step carries its trace's name and tags, so Langfuse's step list can show and filter by "#14 · run 4 · coder"
+    names = {o["trace_id"]: o["trace"] for o in obs if o.get("trace")}
     for o in obs:
         o["session"] = f"ticket-{tid}"
         if user:
             o.setdefault("user", user)
+        t = names.get(o["trace_id"])
+        if t and not o.get("trace"):
+            o["trace_name"] = t["name"]
+            o["trace_tags"] = [x for x in t["tags"] if not x.startswith("status:")]   # stable: a status change re-sends roots only
 
     urls = trace_urls(tid, {t["trace_id"]: t["trace_id"] for t in traces})
     for t in traces:
@@ -583,6 +589,8 @@ def to_otel(o: Obs) -> dict:
     for k, v in (o.get("metadata") or {}).items():
         if v is not None:
             a.append(_attr(f"langfuse.observation.metadata.{k}", mask(v) if isinstance(v, (str, dict, list)) else v))
+    if o.get("trace_name"):
+        a += [_attr("langfuse.trace.name", o["trace_name"]), _attr("langfuse.trace.tags", o["trace_tags"])]
     t = o.get("trace")
     if t:
         a += [_attr("langfuse.trace.name", t["name"]), _attr("langfuse.trace.tags", t["tags"])]
