@@ -38,13 +38,13 @@ Code login (no API key). Each role hands a document to the next; an adversarial 
 |---|---|---|---|
 | 1 | Validation agent: is the ticket clear? Blocking questions pause the run until answered in Backstage | Haiku | `validation.md` |
 | 2 | Analyst: acceptance contract C1..Cn, business term → code mapping | Haiku | `functional-spec.md` |
-| 3 | Architect: scope, impact (engine tools), ordered plan traced to C1..Cn | Sonnet | `technical-design.md` |
+| 3 | Architect: scope, impact (engine tools), ordered plan traced to C1..Cn | Haiku | `technical-design.md` |
 | 4 | QA: test strategy per contract item, in existing test classes | Haiku | `test-strategy.md` |
 | ⇄ | Reviewer after 2, 3 and 4: APPROVED / REJECTED, max 2 rounds | Haiku | review rounds on each document |
 | gate | Human approval | | |
-| 5 | Coder: implements on the branch with scope-guarded tools | Sonnet | the diff |
+| 5 | Coder: implements on the branch with scope-guarded tools | Haiku | the diff |
 | 6 | Code Reviewer: reads the real diff, checks C1..Cn; rejected → coder fixes (same session), max 2 rounds | Sonnet | `code-review.md` |
-| 7 | Debug loop: tests vs the fingerprinted baseline, ≤ 2 repairs | Sonnet | `test-report.md` |
+| 7 | Debug loop: tests vs the fingerprinted baseline, ≤ 2 repairs | Haiku | `test-report.md` |
 | gate | Human clicks "Create pull request" | | |
 
 - **Orchestrator** (Haiku) follows the `bmad-workflow` skill and delegates to foreground subagents.
@@ -86,6 +86,18 @@ project "Change Intelligence"). Keys: `~/.ax-demo-secrets/langfuse-change-intel.
   (the same, for that run). API: `GET /langfuse/overview`, `GET /langfuse/sessions/{ticket}[?run_id=]`,
   `GET /langfuse/traces/{id}`; `POST /observability/export`. CLI (engine's own figures): `python -m changeintel costs`.
 
+## Insights: what is consistently expensive, and what to change
+
+Backstage → **Insights** compares tickets (default #14 vs #15) agent by agent with Langfuse's numbers (cost, calls,
+input/output tokens), plus each run's test results from the engine. Rules (`changeintel/insights.py`, no AI):
+consistently high = top 3 in every compared ticket or ≥ 20% of the cost; reasons = expensive model, reads a lot
+(> 30k input tokens per call), writes a lot (> 50k output tokens per ticket), many calls (> 25 per ticket), waste
+(failed/paused > 5%). Each reason becomes a suggestion; **nothing changes until a human says yes** (recorded in
+`data/insights.json` with who said it). After a change the tickets are re-run; every run records its setup
+(`agent_config`: models + fingerprint of `agents/` and `skills/`, tag `config:cfg-…` in Langfuse), so the new
+setup appears as its own column. A change stays only if the cost drops and **tests do not get worse**.
+Langfuse dashboards: "Ticket cost" (one ticket) and "Compare tickets" (#14 vs #15).
+
 ## Graph model
 
 Nodes: repository, module, package, file, class, test, method, test_method, endpoint, table, event,
@@ -123,7 +135,7 @@ CI_BOARDS=fixture .venv/bin/python -m changeintel serve                         
 cd ../ax-backstage && yarn start                                                          # http://localhost:3000/change-intel
 ```
 
-Env: `CI_DATA_DIR`, `CI_REPO_URL`, `CI_REPO_BRANCH`, `CI_LLM_MODEL` (default `sonnet`), `CI_SERVICE_TOKEN`
+Env: `CI_DATA_DIR`, `CI_REPO_URL`, `CI_REPO_BRANCH`, `CI_SERVICE_TOKEN`
 (shared with `changeIntel.serviceToken` in app-config), `CI_BOARDS=azure|fixture`.
 
 ## Tests

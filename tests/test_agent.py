@@ -398,7 +398,7 @@ def test_sdk_implementation_agent_hooks_and_resumed_repair(indexed, tmp_path):
     assert seen["blocked"]["denied"].startswith("BLOCKED by the scope guard")      # denied by the hook, never ran
     assert "public void record" in (tmp_path / "wt" / run["id"] / "usage/src/main/java/x/use/UsageService.java").read_text()
     assert seen["ok"].startswith("OK: updated") and seen["compile"] == "BUILD OK"
-    assert seen["impl_spec"].model == "sonnet" and "implement-approved-plan" in seen["impl_spec"].skills
+    assert seen["impl_spec"].model == "haiku" and "implement-approved-plan" in seen["impl_spec"].skills
     assert seen["repair_spec"].resume == "scripted-implementation-1"                # repair continues the same session
     im = out["implementation"]
     assert im["agent"]["result"]["summary"] == "Implemented step 1."

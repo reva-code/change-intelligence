@@ -262,6 +262,7 @@ def build_run(store, run_id: str, all_runs: list[dict] | None = None, directory:
     user = min(acted)[1] if acted else None          # the first person who acted on the run
     state = run.get("state")
     run_no = store.run_number(run_id)                # "#14 · run 4 · coder": readable, unlike the run id
+    cfg = run.get("agent_config") or {"id": "baseline", "models": {}}   # runs before setups were recorded: baseline
     label_run = f"#{tid} · run {run_no}"
 
     obs: list[Obs] = []
@@ -280,10 +281,12 @@ def build_run(store, run_id: str, all_runs: list[dict] | None = None, directory:
 
     def trace_attrs(name, kind, agent, phase, status, inp=None, out=None):
         return {"name": name, "session": f"ticket-{tid}", "user": user,
-                "tags": [f"ticket-{tid}", f"run {run_no}", f"agent:{agent}", phase, f"status:{status}", kind],
+                "tags": [f"ticket-{tid}", f"run {run_no}", f"agent:{agent}", phase, f"status:{status}", kind,
+                         f"config:{cfg['id']}"],
                 "input": inp, "output": out,
                 "metadata": {"run_id": run_id, "run_no": run_no, "ticket": tid, "title": ticket.get("title"),
-                             "agent": agent, "phase": phase, "status": status, "kind": kind, "run_state": state}}
+                             "agent": agent, "phase": phase, "status": status, "kind": kind, "run_state": state,
+                             "config": cfg["id"], "models": cfg.get("models") or None}}
 
     sessions = []
     for s in run_sessions(run, all_runs, directory):
@@ -377,7 +380,7 @@ def build_run(store, run_id: str, all_runs: list[dict] | None = None, directory:
         t = names.get(o["trace_id"])
         if t and not o.get("trace"):
             o["trace_name"] = t["name"]
-            o["trace_tags"] = [x for x in t["tags"] if not x.startswith("status:")]   # stable: a status change re-sends roots only
+            o["trace_tags"] = [x for x in t["tags"] if not x.startswith(("status:", "config:"))]   # stable tags only
 
     urls = trace_urls(tid, {t["trace_id"]: t["trace_id"] for t in traces})
     for t in traces:

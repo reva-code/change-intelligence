@@ -325,6 +325,31 @@ def create_app(ctx: Context | None = None) -> FastAPI:
             raise HTTPException(400, "bad trace id")
         return from_langfuse(langfuse_read.trace, trace_id)
 
+    @app.get("/insights", dependencies=[Depends(auth)])
+    def get_insights(tickets: str = "14,15"):
+        """Compare tickets agent by agent (Langfuse numbers), flag what is consistently expensive, suggest fixes."""
+        from . import insights as I
+        ids = [t.strip() for t in tickets.split(",") if t.strip()]
+        if not ids or not all(t.isdigit() for t in ids) or len(ids) > 10:
+            raise HTTPException(400, "tickets must be a comma list of up to 10 work item numbers")
+        return from_langfuse(I.insights, ctx.store, ctx.s.data, ids)
+
+    class Decision(BaseModel):
+        decision: str
+        actor: str
+        note: str | None = None
+
+    @app.post("/insights/suggestions/{sid}", dependencies=[Depends(auth)])
+    def decide_suggestion(sid: str, body: Decision):
+        """Record a human's yes / no on a suggestion; nothing changes in the code until it is applied and re-run."""
+        from . import insights as I
+        if len(sid) > 80 or not all(c.isalnum() or c in ":-_" for c in sid):
+            raise HTTPException(400, "bad suggestion id")
+        try:
+            return I.decide(ctx.s.data, sid, body.decision, body.actor, body.note)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
     @app.post("/observability/export", dependencies=[Depends(auth)])
     def export_traces(run_id: str | None = None, force: bool = False):
         """(Re)send one run, or every run, to Langfuse. Safe to repeat: ids are stable, so traces are updated."""

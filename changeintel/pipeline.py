@@ -158,6 +158,8 @@ class Pipeline:
                "gates": [{"gate": "analysis", "status": "pending"}, {"gate": "implementation", "status": "locked"}]}
         for s in PHASE2_STAGES:
             run["stages"][s]["status"] = "phase2"
+        from .agentic.agents import agent_config
+        run["agent_config"] = agent_config()     # models + fingerprint of agents/ and skills/, to compare setups
         self.store.save_run(run)
         if background:
             t = threading.Thread(target=self._run, args=(run,), daemon=True)

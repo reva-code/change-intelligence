@@ -86,6 +86,19 @@ def load_agent(name: str, agents_dir: Path | None = None) -> AgentFile:
     return a
 
 
+def agent_config(agents_dir: Path | None = None) -> dict:
+    """Which setup a run used: each agent's model, and a fingerprint of every agent and skill file, so runs made
+    before and after a change can be compared ("cfg-1a2b3c4")."""
+    import hashlib
+    d = agents_dir or AGENTS_DIR
+    files = sorted(d.glob("*.md")) + sorted(SKILLS_DIR.glob("*/SKILL.md"))
+    h = hashlib.sha256()
+    for f in files:
+        h.update(f.name.encode() + b"\0" + f.read_bytes())
+    models = {p.stem: load_agent(p.stem, d).model for p in sorted(d.glob("*.md")) if p.stem != "README"}
+    return {"id": "cfg-" + h.hexdigest()[:7], "models": models}
+
+
 def analysis_agents(agents_dir: Path | None = None) -> dict:
     out = {}
     for name in SUBAGENTS:

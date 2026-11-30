@@ -218,3 +218,118 @@ def trace(trace_id: str) -> dict:
                         "input_tokens": r.get("sum_inputTokens") or 0, "output_tokens": r.get("sum_outputTokens") or 0,
                         "model_calls": r.get("count_count") or 0} for r in agents],
             "steps": steps}
+
+
+# ── comparing tickets and finding what is consistently expensive ─────────────────────────────────────────────
+
+RULES = {
+    "top3_in_every_ticket": "among the 3 most expensive agents in every compared ticket",
+    "big_share": "takes 20% or more of the cost on average",
+}
+READS_A_LOT = 30_000          # input tokens per model call (whole conversation + files re-sent each call)
+WRITES_A_LOT = 50_000         # output tokens per ticket
+MANY_CALLS = 25               # model calls per ticket
+WASTE_SHARE = 0.05            # cost in failed / paused agent sessions, as a share of the ticket
+
+
+def compare(tickets: list[str], tests_for=None) -> dict:
+    """Compare tickets agent by agent. Every cost, token and call count is Langfuse's; the rules only read them.
+
+    For each ticket the latest run with a completed agent session is compared per setup (config), so a rerun
+    after a change shows up as a second column for the same ticket. Failed and paused sessions count as waste."""
+    s = _cfg()
+    base = _base(s)
+    sids = [f"ticket-{t}" for t in tickets]
+    in_tickets = ("sessionId", "any of", sids, "stringOptions")
+    roots: dict[str, dict] = {}
+    for sid in sids:
+        roots.update(_dedupe_roots(observations(sessionId=sid, isRootObservation="true", fields="core,basic,metadata")))
+    per = metrics([("totalCost", "sum"), ("inputTokens", "sum"), ("outputTokens", "sum"), ("count", "count")],
+                  ["traceId", "name", "providedModelName"], [in_tickets, ("type", "=", "GENERATION", "string")], limit=1000)
+    trace_cost = {r["traceId"]: r for r in metrics([("totalCost", "sum")], ["traceId"], [in_tickets], limit=1000)}
+
+    # columns: one per (ticket, config) = that setup's latest run with a completed agent session
+    runs: dict[tuple, dict] = {}
+    for tid_, o in roots.items():
+        md = o.get("metadata") or {}
+        t, cfg, run_id = str(md.get("ticket")), md.get("config") or "baseline", md.get("run_id")
+        if t not in tickets or not run_id:
+            continue
+        r = runs.setdefault((t, run_id), {"ticket": t, "run_id": run_id, "run_no": md.get("run_no"), "config": cfg,
+                                          "models": md.get("models"), "traces": [], "start": None, "ok": False})
+        r["traces"].append(tid_)
+        r["ok"] = r["ok"] or md.get("status") == "completed"
+        st = _t(o.get("startTime"))
+        r["start"] = st if r["start"] is None else min(r["start"], st or r["start"])
+    columns: dict[tuple, dict] = {}
+    waste: dict[str, float] = {}
+    for (t, run_id), r in runs.items():
+        cost = sum((trace_cost.get(x) or {}).get("sum_totalCost") or 0 for x in r["traces"])
+        failed_or_paused = [x for x in r["traces"] if ((roots[x].get("metadata") or {}).get("status")) in ("failed", "paused")]
+        waste[t] = waste.get(t, 0.0) + sum((trace_cost.get(x) or {}).get("sum_totalCost") or 0 for x in failed_or_paused)
+        if not r["ok"]:
+            continue
+        key = (t, r["config"])
+        if key not in columns or (r["start"] or 0) > (columns[key]["start"] or 0):
+            columns[key] = {**r, "cost_usd": cost}
+    cols = sorted(columns.values(), key=lambda c: (tickets.index(c["ticket"]), c["start"] or 0))
+    for c in cols:
+        c["key"] = f"#{c['ticket']} · run {c['run_no']}"
+        c["tests"] = tests_for(c["run_id"]) if tests_for else None
+        c["url"] = f"{base}/sessions/ticket-{c['ticket']}"
+
+    # agent x column matrix (Langfuse numbers, grouped by the trace they belong to)
+    col_of = {x: c["key"] for c in cols for x in c["traces"]}
+    agents: dict[str, dict] = {}
+    for r in per:
+        k = col_of.get(r["traceId"])
+        if not k or not r.get("name"):
+            continue
+        a = agents.setdefault(r["name"], {"agent": r["name"], "models": set(), "cells": {}})
+        if r.get("providedModelName"):
+            a["models"].add(r["providedModelName"])
+        cell = a["cells"].setdefault(k, {"cost_usd": 0.0, "input_tokens": 0, "output_tokens": 0, "calls": 0})
+        cell["cost_usd"] += r.get("sum_totalCost") or 0
+        cell["input_tokens"] += r.get("sum_inputTokens") or 0
+        cell["output_tokens"] += r.get("sum_outputTokens") or 0
+        cell["calls"] += r.get("count_count") or 0
+    totals = {c["key"]: sum(a["cells"].get(c["key"], {}).get("cost_usd", 0) for a in agents.values()) for c in cols}
+    ranks = {c["key"]: sorted(agents, key=lambda n: -agents[n]["cells"].get(c["key"], {}).get("cost_usd", 0)) for c in cols}
+    baseline_cols = [c["key"] for c in cols if c["config"] == "baseline"] or [c["key"] for c in cols]
+    rows = []
+    for name, a in agents.items():
+        cells = [a["cells"].get(k) for k in baseline_cols if a["cells"].get(k)]
+        n = len(baseline_cols)
+        avg_cost = sum(x["cost_usd"] for x in cells) / n if n else 0
+        share = sum((a["cells"].get(k, {}).get("cost_usd", 0) / totals[k]) for k in baseline_cols if totals[k]) / n if n else 0
+        calls = sum(x["calls"] for x in cells)
+        per_call_in = (sum(x["input_tokens"] for x in cells) / calls) if calls else 0
+        out_per_ticket = sum(x["output_tokens"] for x in cells) / n if n else 0
+        calls_per_ticket = calls / n if n else 0
+        flags = []
+        if n and all(name in ranks[k][:3] for k in baseline_cols):
+            flags.append("top3_in_every_ticket")
+        if share >= 0.20:
+            flags.append("big_share")
+        reasons = []
+        if any(m and ("sonnet" in m or "opus" in m) for m in a["models"]):
+            reasons.append("expensive_model")
+        if per_call_in > READS_A_LOT:
+            reasons.append("reads_a_lot")
+        if out_per_ticket > WRITES_A_LOT:
+            reasons.append("writes_a_lot")
+        if calls_per_ticket > MANY_CALLS:
+            reasons.append("many_calls")
+        rows.append({"agent": name, "models": sorted(a["models"]), "cells": a["cells"], "avg_cost_usd": avg_cost,
+                     "share": share, "input_tokens_per_call": per_call_in, "output_tokens_per_ticket": out_per_ticket,
+                     "calls_per_ticket": calls_per_ticket, "flags": flags, "reasons": reasons,
+                     "consistently_high": bool(flags)})
+    rows.sort(key=lambda r: -r["avg_cost_usd"])
+    return {"source": "langfuse", "tickets": tickets, "columns": [{k: v for k, v in c.items() if k != "traces"} for c in cols],
+            "totals": totals, "agents": rows, "waste": waste, "baseline_columns": baseline_cols,
+            "rules": {**RULES, "reads_a_lot": f"more than {READS_A_LOT:,} input tokens per model call",
+                      "writes_a_lot": f"more than {WRITES_A_LOT:,} output tokens per ticket",
+                      "many_calls": f"more than {MANY_CALLS} model calls per ticket",
+                      "expensive_model": "runs on Sonnet or Opus",
+                      "waste": f"failed or paused sessions cost more than {int(WASTE_SHARE * 100)}% of the ticket"},
+            "url": base, "cost_basis": "API-equivalent (runs use the Claude subscription)"}

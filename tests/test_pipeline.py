@@ -143,7 +143,7 @@ def test_agent_analysis_records_everything_and_stops_at_the_gate(indexed, tmp_pa
     assert o["finish"]["status"] == "handed to human approval" and run["risk"]["level"] in ("LOW", "MEDIUM", "HIGH")
     msgs = [e["message"] for e in store.events(run["id"])]
     assert msgs[0].startswith("Work item #7 received") and msgs[-1].startswith("Waiting for human approval")
-    assert any(m.startswith("BMAD team started: orchestrator (haiku), validator (haiku), analyst (haiku), architect (sonnet), "
+    assert any(m.startswith("BMAD team started: orchestrator (haiku), validator (haiku), analyst (haiku), architect (haiku), "
                             "qa (haiku), reviewer (haiku)") for m in msgs)
     assert any(m.startswith("Reviewer: functional-spec round 1 → REJECTED: C1: error behaviour missing") for m in msgs)
     # UI graph still works from the recorded data
@@ -189,8 +189,12 @@ def test_agent_setup_models_skills_and_isolation(indexed, tmp_path):
     spec = p.runner.specs[0]
     agents = analysis_agents()
     assert spec.model == "haiku" and {k: a.model for k, a in agents.items()} == {
-        "validator": "haiku", "analyst": "haiku", "architect": "sonnet", "qa": "haiku", "reviewer": "haiku"}
-    assert load_agent("coder").model == "sonnet" and load_agent("code-reviewer").model == "sonnet"
+        "validator": "haiku", "analyst": "haiku", "architect": "haiku", "qa": "haiku", "reviewer": "haiku"}
+    assert load_agent("coder").model == "haiku" and load_agent("code-reviewer").model == "sonnet"
+    # the user's rule: only the code reviewer uses Sonnet; every other agent uses Haiku
+    from changeintel.agentic.agents import AGENTS_DIR
+    sonnet = sorted(p.stem for p in AGENTS_DIR.glob("*.md") if p.stem != "README" and load_agent(p.stem).model != "haiku")
+    assert sonnet == ["code-reviewer"]
     assert agents["analyst"].prompt.startswith("You are the Analyst")              # instructions come from agents/analyst.md
     assert all(a.background is False for a in agents.values())            # foreground: the orchestrator waits
     assert spec.max_budget_usd <= 1.0

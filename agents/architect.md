@@ -2,7 +2,7 @@
 name: architect
 kind: subagent
 description: BMAD Architect. Writes the technical design - what changes (scope), its impact, and the ordered implementation plan. Also fixes it after a review rejection.
-model: sonnet
+model: haiku
 tools: [search_graph, node_details, read_source, endpoints, facts, impact, read_artifact, record_scope, record_plan]
 skills: [design-change, explore-code-graph]
 max_turns: 25
