@@ -311,6 +311,14 @@ class Store:
         r = self.conn().execute("SELECT data FROM runs WHERE id=?", (run_id,)).fetchone()
         return json.loads(r["data"]) if r else None
 
+    def run_number(self, run_id: str) -> int | None:
+        """1 for a ticket's first run, 2 for its second, ... (runs are never deleted, so the number is stable)."""
+        r = self.conn().execute("SELECT ticket_id, created_at FROM runs WHERE id=?", (run_id,)).fetchone()
+        if not r:
+            return None
+        return self.conn().execute("SELECT COUNT(*) FROM runs WHERE ticket_id=? AND created_at<=?",
+                                   (r["ticket_id"], r["created_at"])).fetchone()[0]
+
     def list_runs(self, limit: int = 50) -> list[dict]:
         return [dict(r) for r in self.conn().execute(
             "SELECT id, ticket_id, title, state, stage, created_at, updated_at FROM runs ORDER BY created_at DESC LIMIT ?", (limit,))]

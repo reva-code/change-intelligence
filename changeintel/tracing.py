@@ -204,8 +204,8 @@ STATUS_LEVEL = {"failed": "ERROR", "paused": "WARNING"}
 
 
 def legacy_trace_ids(run_id: str) -> list[str]:
-    """Trace ids of the earlier layout (one trace per run phase), to delete them from Langfuse."""
-    return [_hex(run_id, ph, "trace", n=32) for ph in ("analysis", "implementation")]
+    """Trace ids of earlier layouts (one trace per run phase; the run timeline trace), to delete them from Langfuse."""
+    return [_hex(run_id, ph, "trace", n=32) for ph in ("analysis", "implementation", "timeline")]
 
 
 def _session_status(run: dict, sid: str, sess: T.Session, is_last: bool) -> tuple[str, str | None]:
@@ -245,9 +245,9 @@ def _run_status(run: dict) -> str:
 def build_run(store, run_id: str, all_runs: list[dict] | None = None, directory: Path | None = None) -> dict:
     """Everything known about one run as Langfuse observations + a cost/steps summary.
 
-    One trace per agent session (orchestrator, coder, code-reviewer), one per model call made before transcripts
-    were kept (claude CLI), and one "run timeline" trace with the engine's steps and the human actions. All of a
-    ticket's traces share the Langfuse session ticket-<n>; Langfuse adds the costs up per trace and per session."""
+    One trace per agent session (orchestrator, coder, code-reviewer) and one per model call made before transcripts
+    were kept (claude CLI), named "#14 · run 4 · coder". All of a ticket's traces share the Langfuse session
+    ticket-<n>; Langfuse adds the costs up per trace and per session."""
     run = store.get_run(run_id)
     if run is None:
         raise KeyError(run_id)
@@ -261,6 +261,8 @@ def build_run(store, run_id: str, all_runs: list[dict] | None = None, directory:
               for m in [re.match(r"(user:\S+)", e["message"])] if m]
     user = min(acted)[1] if acted else None          # the first person who acted on the run
     state = run.get("state")
+    run_no = store.run_number(run_id)                # "#14 · run 4 · coder": readable, unlike the run id
+    label_run = f"#{tid} · run {run_no}"
 
     obs: list[Obs] = []
     steps: list[dict] = []
@@ -278,10 +280,10 @@ def build_run(store, run_id: str, all_runs: list[dict] | None = None, directory:
 
     def trace_attrs(name, kind, agent, phase, status, inp=None, out=None):
         return {"name": name, "session": f"ticket-{tid}", "user": user,
-                "tags": [f"ticket-{tid}", f"run-{run_id}", f"agent:{agent}", phase, f"status:{status}", kind],
+                "tags": [f"ticket-{tid}", f"run {run_no}", f"agent:{agent}", phase, f"status:{status}", kind],
                 "input": inp, "output": out,
-                "metadata": {"run_id": run_id, "ticket": tid, "title": ticket.get("title"), "agent": agent,
-                             "phase": phase, "status": status, "kind": kind, "run_state": state}}
+                "metadata": {"run_id": run_id, "run_no": run_no, "ticket": tid, "title": ticket.get("title"),
+                             "agent": agent, "phase": phase, "status": status, "kind": kind, "run_state": state}}
 
     sessions = []
     for s in run_sessions(run, all_runs, directory):
@@ -292,9 +294,7 @@ def build_run(store, run_id: str, all_runs: list[dict] | None = None, directory:
     analysis_sid = (run.get("agent_session") or {}).get("session_id")
     last_sid = max(sessions, key=lambda x: x[1].end)[1].session_id if sessions else None
 
-    # 1. the run timeline: engine stages, events and human actions (no model cost)
-    tl_trace = _hex(run_id, "timeline", "trace", n=32)
-    tl_root = _hex(run_id, "timeline", "root", n=16)
+    # engine stages and human actions: in the run's summary only (not sent as traces)
     stages: dict[str, dict] = {}
     for e in events:
         data = e.get("data") if isinstance(e.get("data"), dict) else {}
@@ -307,7 +307,7 @@ def build_run(store, run_id: str, all_runs: list[dict] | None = None, directory:
             pname = phase_of_stage(e.get("stage"))
             label = f"{e.get('stage')} (claude CLI)"
             t_id = _hex(run_id, "cli", e["id"], "trace", n=32)
-            name = f"#{tid} {label} · {run_id}"
+            name = f"{label_run} · {label}"
             o = _obs(run_id, f"ev{e['id']}", t_id, None, label, "generation", e["ts"] - dur, e["ts"],
                      output=e["message"], model=meta.get("model"), cost={"total": cost},
                      metadata={"stage": e.get("stage"), "turns": meta.get("num_turns") or meta.get("turns"),
@@ -329,39 +329,13 @@ def build_run(store, run_id: str, all_runs: list[dict] | None = None, directory:
         st = stages.setdefault(stage, {"start": e["ts"], "end": e["ts"], "n": 0})
         st["end"] = e["ts"]
         st["n"] += 1
-        level = {"warning": "WARNING", "error": "ERROR"}.get(e["type"])
         human = e["type"] in HUMAN_TYPES or (e["type"] == "phase2" and data.get("actor"))
-        obs.append(_obs(run_id, f"ev{e['id']}", tl_trace, _hex(run_id, "timeline", "stage", stage, n=16),
-                        ("human · " if human else "") + e["message"][:140], "event", e["ts"], e["ts"],
-                        input=data.get("answers") if e["type"] == "answer" else None,
-                        output=e["message"] if len(e["message"]) > 140 else None,
-                        metadata={"stage": stage, "type": e["type"],
-                                  **{k: v for k, v in data.items() if k not in ("answers", "meta")}},
-                        level=level, status=e["message"][:300] if level else None))
         if human or e["type"] in ("gate", "question"):
             steps.append({"phase": phase_of_stage(stage), "kind": "human" if human else "gate", "name": e["message"][:160],
-                          "start": e["ts"], "end": e["ts"], "cost_usd": 0.0, "trace_id": tl_trace})
+                          "start": e["ts"], "end": e["ts"], "cost_usd": 0.0})
     for stage, st in stages.items():
-        o = _obs(run_id, f"timeline:stage:{stage}", tl_trace, tl_root, f"stage · {stage}", "span", st["start"], st["end"],
-                 metadata={"events": st["n"]})
-        o["id"] = _hex(run_id, "timeline", "stage", stage, n=16)
-        obs.append(o)
         steps.append({"phase": phase_of_stage(stage), "kind": "engine", "name": stage.replace("_", " "), "start": st["start"],
-                      "end": st["end"], "cost_usd": 0.0, "detail": f"{st['n']} timeline events", "trace_id": tl_trace})
-    if stages:
-        rs = _run_status(run)
-        art = (run.get("artifacts") or {}).get("ticket") or {}
-        inp = art.get("content") or {"id": tid, "title": ticket.get("title"), "description": ticket.get("description")}
-        im = run.get("implementation") or {}
-        out = {"state": state, "pull_request": (im.get("pr") or {}).get("url"), "risk": (run.get("risk") or {}).get("score"),
-               "limit": run.get("limit_message")}
-        start, end = min(v["start"] for v in stages.values()), max(v["end"] for v in stages.values())
-        name = f"#{tid} run timeline · {run_id}"
-        obs.append(Obs(id=tl_root, trace_id=tl_trace, parent=None, name="run timeline", type="chain", start=start, end=end,
-                       input=inp, output=out, metadata={"run_id": run_id, "state": state},
-                       level=STATUS_LEVEL.get(rs), status=run.get("limit_message") if rs == "paused" else None,
-                       trace=trace_attrs(name, "timeline", "engine", "run", rs, inp, out)))
-        add_trace(tl_trace, name, "timeline", "engine", "run", rs, start, end, 0.0)
+                      "end": st["end"], "cost_usd": 0.0, "detail": f"{st['n']} timeline events"})
 
     # 3. one trace per agent session
     for s, sess in sessions:
@@ -370,7 +344,7 @@ def build_run(store, run_id: str, all_runs: list[dict] | None = None, directory:
         t_id = _hex(run_id, "session", sess.session_id, "trace", n=32)
         root = _hex(run_id, "session", sess.session_id, n=16)
         status, reason = _session_status(run, sess.session_id, sess, sess.session_id == last_sid)
-        name = f"#{tid} {label} · {run_id}"
+        name = f"{label_run} · {label}"
         obs.append(_obs(run_id, f"session:{sess.session_id}", t_id, None, label, "agent", sess.start, sess.end,
                         input=sess.main.prompt, output=sess.main.final_text, model=sess.main.model,
                         metadata={"session_id": sess.session_id, "agent_file": f"agents/{label}.md", "status": status},

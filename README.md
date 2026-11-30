@@ -65,10 +65,11 @@ Code login (no API key). Each role hands a document to the next; an adversarial 
 Every run is traced to the self-hosted Langfuse on http://localhost:3100 (shared with Agent Factory, its own
 project "Change Intelligence"). Keys: `~/.ax-demo-secrets/langfuse-change-intel.env` (or `LANGFUSE_*` env vars).
 
-- **Session `ticket-<n>`** groups everything ever done for a work item. Inside it, **one trace per agent session**
-  (`#14 orchestrator · <run>`, `#14 coder · <run>`, `#14 code-reviewer · <run>`), one `#14 run timeline · <run>`
-  trace with the engine's stages and the human actions, and one trace per model call made before transcripts were
-  kept (`claude CLI`). Each trace is tagged `status:completed|failed|paused|running` (failed = ERROR, paused = WARNING).
+- **Session `ticket-<n>`** groups everything ever done for a work item. Inside it, **one trace per agent session**,
+  named by ticket number and the ticket's run number: `#14 · run 4 · orchestrator`, `#14 · run 4 · coder`,
+  `#14 · run 4 · code-reviewer` (plus one per model call made before transcripts were kept: `… · plan (claude CLI)`).
+  Each trace is tagged `status:completed|failed|paused|running` (failed = ERROR, paused = WARNING). The engine's own
+  steps and the human actions are not traced (they stay in the run's timeline in Backstage).
 - Inside an agent trace: its subagents, every model turn (named after the agent; full input/output, tokens, cost)
   and every tool call.
 - **Langfuse does the adding up.** The engine sends each model call's cost only; session, trace, run, model and

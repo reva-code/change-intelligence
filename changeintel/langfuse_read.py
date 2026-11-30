@@ -156,7 +156,7 @@ def session(ticket: str, run_id: str | None = None) -> dict:
         traces.append({
             "trace_id": trace_id, "name": md.get("attributes.langfuse.trace.name") or o.get("name"),
             "agent": md.get("agent") or o.get("name"), "kind": md.get("kind"), "phase": md.get("phase"),
-            "run_id": md.get("run_id"), "status": md.get("status") or "completed",
+            "run_id": md.get("run_id"), "run_no": md.get("run_no"), "status": md.get("status") or "completed",
             "reason": o.get("statusMessage") or None, "start": start, "end": end,
             "duration_s": (end - start) if start and end else None,
             "cost_usd": agg.get("sum_totalCost") or 0, "tokens": agg.get("sum_totalTokens") or 0,

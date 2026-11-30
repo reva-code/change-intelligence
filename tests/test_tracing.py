@@ -93,9 +93,11 @@ def test_build_run_groups_by_ticket_with_costs_steps_and_humans(tmp_path):
     obs = b["_observations"]
     assert {o["session"] for o in obs} == {"ticket-7"}
     roots = [o for o in obs if o.get("trace")]
-    # one trace per agent session, one per pre-transcript CLI call, one run timeline; every root has no parent
-    assert {o["trace"]["name"] for o in roots} == {"#7 orchestrator · r1", "#7 plan (claude CLI) · r1", "#7 run timeline · r1"}
-    assert all(o["parent"] is None for o in roots) and len({o["trace_id"] for o in roots}) == 3
+    # one trace per agent session and one per pre-transcript CLI call, named by ticket number and run number
+    assert {o["trace"]["name"] for o in roots} == {"#7 · run 1 · orchestrator", "#7 · run 1 · plan (claude CLI)"}
+    assert all(o["parent"] is None for o in roots) and len({o["trace_id"] for o in roots}) == 2
+    assert all(o["trace"]["metadata"]["run_no"] == 1 and "run 1" in o["trace"]["tags"] for o in roots)
+    assert not any(o["type"] == "event" for o in obs)                           # no run timeline trace
     assert {o["trace_id"] for o in obs} == {o["trace_id"] for o in roots}         # every observation is in one of them
     assert all(o["trace"]["user"] == "user:default/po" for o in roots)        # the first human who acted
     orch = next(o for o in roots if o["name"] == "orchestrator")
@@ -110,11 +112,10 @@ def test_build_run_groups_by_ticket_with_costs_steps_and_humans(tmp_path):
     assert {o["name"] for o in gens if o.get("usage")} == {"orchestrator", "validator"}   # named by agent: Langfuse groups by name
     sub = next(o for o in obs if o["type"] == "agent" and o["name"].startswith("validator"))
     assert any(o["parent"] == sub["id"] and o["name"] == "get_ticket" for o in obs)
-    assert any(o["type"] == "event" and o["name"].startswith("human · user:default/po answered") for o in obs)
     agents = {(a["phase"], a["agent"]): a for a in b["agents"]}
     assert agents[("analysis", "validator")]["turns"] == 1 and agents[("analysis", "orchestrator")]["tool_calls"] == 2
     kinds = [s["kind"] for s in b["steps"]]
-    assert "human" in kinds and "agent" in kinds and "engine" in kinds
+    assert "human" in kinds and "agent" in kinds and "engine" in kinds        # still in the engine's own summary
     assert [s["start"] for s in b["steps"]] == sorted(s["start"] for s in b["steps"])
     ids = [o["id"] for o in obs]
     assert len(ids) == len(set(ids))
@@ -138,8 +139,6 @@ def test_failed_and_paused_sessions_are_marked(tmp_path):
         assert orch["status"] == want
         root = next(o for o in b["_observations"] if o.get("trace") and o["name"] == "orchestrator")
         assert root["level"] == level and f"status:{want}" in root["trace"]["tags"]
-        timeline = next(t for t in b["traces"] if t["kind"] == "timeline")
-        assert timeline["status"] == want
 
 
 def test_unrecorded_sessions_are_matched_and_manual_ones_ignored(tmp_path):
@@ -212,8 +211,12 @@ def test_only_new_or_changed_observations_are_sent_again(tmp_path):
     assert TR.send(obs, cfg, client=client, sent_log=log) == 0              # nothing changed: nothing sent
     store.add_event("r1", "branch", "tests", "Baseline: 12 passed", {})
     obs2 = TR.build_run(store, "r1", TR.load_runs(store), directory=tmp_path)["_observations"]
-    again = TR.send(obs2, cfg, client=client, sent_log=log)
-    assert 1 <= again <= 4                     # the new event + the spans whose end time moved (stage, root)
+    assert TR.send(obs2, cfg, client=client, sent_log=log) == 0             # timeline events are not traced
+    run = store.get_run("r1")
+    run["state"] = "failed"
+    store.save_run(run)
+    obs3 = TR.build_run(store, "r1", TR.load_runs(store), directory=tmp_path)["_observations"]
+    assert TR.send(obs3, cfg, client=client, sent_log=log) == 2              # the two trace roots (new status)
 
 
 def test_store_listeners_never_break_events(tmp_path):

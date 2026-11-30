@@ -245,9 +245,9 @@ def create_app(ctx: Context | None = None) -> FastAPI:
         except AzureAuthError as e:
             raise HTTPException(503, str(e))
         runs = defaultdict(list)
-        for r in ctx.store.list_runs(200):
-            runs[r["ticket_id"]].append(r)
-        return [{**i, "runs": runs.get(str(i["id"]), [])[:3]} for i in items]
+        for r in sorted(ctx.store.list_runs(1000), key=lambda r: r["created_at"]):
+            runs[r["ticket_id"]].append({**r, "run_no": len(runs[r["ticket_id"]]) + 1})
+        return [{**i, "runs": runs.get(str(i["id"]), [])[::-1][:3]} for i in items]
 
     @app.get("/tickets/{tid}", dependencies=[Depends(auth)])
     def ticket(tid: int):
@@ -274,6 +274,7 @@ def create_app(ctx: Context | None = None) -> FastAPI:
         if not r:
             raise HTTPException(404, "run not found")
         r["approvals"] = ctx.store.approvals(rid)
+        r["run_no"] = ctx.store.run_number(rid)
         return r
 
     @app.get("/runs/{rid}/graph", dependencies=[Depends(auth)])
