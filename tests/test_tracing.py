@@ -93,14 +93,21 @@ def test_build_run_groups_by_ticket_with_costs_steps_and_humans(tmp_path):
     obs = b["_observations"]
     assert {o["session"] for o in obs} == {"ticket-7"}
     roots = [o for o in obs if o.get("trace")]
-    assert {o["name"] for o in roots} == {"#7 analysis", "#7 implementation"}
+    # one trace per agent session, one per pre-transcript CLI call, one run timeline; every root has no parent
+    assert {o["trace"]["name"] for o in roots} == {"#7 orchestrator · r1", "#7 plan (claude CLI) · r1", "#7 run timeline · r1"}
+    assert all(o["parent"] is None for o in roots) and len({o["trace_id"] for o in roots}) == 3
+    assert {o["trace_id"] for o in obs} == {o["trace_id"] for o in roots}         # every observation is in one of them
     assert all(o["trace"]["user"] == "user:default/po" for o in roots)        # the first human who acted
+    orch = next(o for o in roots if o["name"] == "orchestrator")
+    assert "agent:orchestrator" in orch["trace"]["tags"] and "status:completed" in orch["trace"]["tags"]
+    assert "cost_usd" not in orch["trace"]["metadata"]                          # Langfuse adds the costs up, not us
     # transcript turns + the old CLI call (no transcript) + Claude Code's unattributed sonnet cost
     assert abs(b["total_usd"] - (0.03 + 0.2)) < 1e-6
     gens = [o for o in obs if o["type"] == "generation"]
     assert abs(sum(o["cost"]["total"] for o in gens) - 0.23) < 1e-6
-    assert any(o["name"] == "plan · claude CLI" for o in gens)
-    assert any(o["name"] == "Claude Code internal calls" for o in gens)
+    assert any(o["name"] == "plan (claude CLI)" for o in gens)
+    assert any(o["name"] == "Claude Code internal" for o in gens)
+    assert {o["name"] for o in gens if o.get("usage")} == {"orchestrator", "validator"}   # named by agent: Langfuse groups by name
     sub = next(o for o in obs if o["type"] == "agent" and o["name"].startswith("validator"))
     assert any(o["parent"] == sub["id"] and o["name"] == "get_ticket" for o in obs)
     assert any(o["type"] == "event" and o["name"].startswith("human · user:default/po answered") for o in obs)
@@ -115,6 +122,24 @@ def test_build_run_groups_by_ticket_with_costs_steps_and_humans(tmp_path):
     assert parents <= set(ids)                                                 # no dangling parent
     # stable: building again gives the same ids (so re-sending updates instead of duplicating)
     assert ids == [o["id"] for o in TR.build_run(store, "r1", TR.load_runs(store), directory=tmp_path)["_observations"]]
+
+
+def test_failed_and_paused_sessions_are_marked(tmp_path):
+    t0 = time.time() - 100
+    write_transcript(tmp_path, t0)
+    store = Store(tmp_path / "db.sqlite")
+    run = make_run(store, t0)
+    for state, want, level in (("failed", "failed", "ERROR"), ("paused_limit", "paused", "WARNING")):
+        run["state"] = state
+        run["limit_message"] = "You've hit your limit · resets 4:50pm"
+        store.save_run(run)
+        b = TR.build_run(store, "r1", TR.load_runs(store), directory=tmp_path)
+        orch = next(t for t in b["traces"] if t["agent"] == "orchestrator")
+        assert orch["status"] == want
+        root = next(o for o in b["_observations"] if o.get("trace") and o["name"] == "orchestrator")
+        assert root["level"] == level and f"status:{want}" in root["trace"]["tags"]
+        timeline = next(t for t in b["traces"] if t["kind"] == "timeline")
+        assert timeline["status"] == want
 
 
 def test_unrecorded_sessions_are_matched_and_manual_ones_ignored(tmp_path):
@@ -201,3 +226,52 @@ def test_store_listeners_never_break_events(tmp_path):
 
 def test_tracing_is_off_in_tests():
     assert TR.settings() is None
+
+
+def test_langfuse_reader_reshapes_langfuse_totals_without_adding(monkeypatch):
+    """The reader only asks Langfuse; the totals it returns are Langfuse's own numbers."""
+    from changeintel import langfuse_read as LR
+    monkeypatch.setattr(LR, "settings", lambda: {"host": "http://lf", "public_key": "p", "secret_key": "s", "project_id": "P"})
+    LR._cache.clear()
+    asked = []
+
+    def fake_get(path, params):
+        asked.append(path)
+        if path.endswith("/metrics"):
+            q = json.loads(params["query"])
+            dims = [d["field"] for d in q["dimensions"]]
+            if dims == [] and q["filters"][0]["operator"] == "any of":
+                return {"data": [{"sum_totalCost": 0.25, "sum_totalTokens": 200}]}
+            if dims == []:
+                return {"data": [{"sum_totalCost": 1.5, "sum_totalTokens": 900, "uniq_traceId": 2}]}
+            if dims == ["traceId"]:
+                return {"data": [{"traceId": "a" * 32, "sum_totalCost": 1.25, "sum_totalTokens": 700, "count_count": 9},
+                                 {"traceId": "b" * 32, "sum_totalCost": 0.25, "sum_totalTokens": 200, "count_count": 3}]}
+            if dims == ["traceId", "type"]:
+                return {"data": [{"traceId": "a" * 32, "type": "GENERATION", "count_count": 4},
+                                 {"traceId": "a" * 32, "type": "TOOL", "count_count": 3}]}
+            return {"data": [{"providedModelName": "claude-haiku-5-5", "sum_totalCost": 1.5}]}
+        return {"data": [
+            {"id": "r1", "traceId": "a" * 32, "type": "AGENT", "name": "orchestrator", "startTime": "2026-11-30T06:00:00Z",
+             "endTime": "2026-11-30T06:01:00Z", "metadata": {"status": "running", "run_id": "x1", "agent": "orchestrator"}},
+            {"id": "r1", "traceId": "a" * 32, "type": "AGENT", "name": "orchestrator", "startTime": "2026-11-30T06:00:00Z",
+             "endTime": "2026-11-30T06:02:00Z", "metadata": {"status": "failed", "run_id": "x1", "agent": "orchestrator"},
+             "statusMessage": "the run failed"},
+            {"id": "r2", "traceId": "b" * 32, "type": "AGENT", "name": "coder", "startTime": "2026-11-30T06:03:00Z",
+             "endTime": "2026-11-30T06:04:00Z", "metadata": {"status": "completed", "run_id": "x2", "agent": "coder"}}]}
+    monkeypatch.setattr(LR, "_get", fake_get)
+    s = LR.session("14")
+    assert s["total_usd"] == 1.5 and s["trace_count"] == 2              # Langfuse's session total, as given
+    a, b = s["traces"]
+    assert (a["cost_usd"], a["status"], a["reason"], a["model_calls"], a["tool_calls"]) == (1.25, "failed", "the run failed", 4, 3)
+    assert b["cost_usd"] == 0.25 and b["url"] == "http://lf/project/P/traces/" + "b" * 32
+    one_run = LR.session("14", run_id="x2")
+    assert [t["run_id"] for t in one_run["traces"]] == ["x2"] and one_run["run_total"]["cost_usd"] == 0.25
+    assert set(asked) <= {"/api/public/v2/metrics", "/api/public/v2/observations"}
+
+
+def test_langfuse_reader_refuses_when_langfuse_is_off():
+    import pytest
+    from changeintel import langfuse_read as LR
+    with pytest.raises(LR.LangfuseUnavailable):
+        LR.overview()

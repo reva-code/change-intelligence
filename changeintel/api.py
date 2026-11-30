@@ -296,6 +296,34 @@ def create_app(ctx: Context | None = None) -> FastAPI:
             raise HTTPException(404, "run not found")
         return tracing.public_summary(tracing.build_run(ctx.store, rid, tracing.load_runs(ctx.store)))
 
+    # numbers straight from Langfuse (it does the adding up); 503 when Langfuse is off or unreachable
+    from . import langfuse_read
+
+    def from_langfuse(fn, *a, **kw):
+        try:
+            return fn(*a, **kw)
+        except langfuse_read.LangfuseUnavailable as e:
+            raise HTTPException(503, str(e))
+
+    @app.get("/langfuse/overview", dependencies=[Depends(auth)])
+    def lf_overview():
+        """Spending per ticket (Langfuse session) and per model, as Langfuse totals them."""
+        return from_langfuse(langfuse_read.overview)
+
+    @app.get("/langfuse/sessions/{ticket}", dependencies=[Depends(auth)])
+    def lf_session(ticket: str, run_id: str | None = None):
+        """One ticket's session: its total and every trace (agent session) with cost and status."""
+        if not ticket.isdigit():
+            raise HTTPException(400, "ticket must be a number")
+        return from_langfuse(langfuse_read.session, ticket, run_id)
+
+    @app.get("/langfuse/traces/{trace_id}", dependencies=[Depends(auth)])
+    def lf_trace(trace_id: str):
+        """Inside one trace: cost per agent, per agent run, and the steps in order."""
+        if not (len(trace_id) == 32 and all(c in "0123456789abcdef" for c in trace_id)):
+            raise HTTPException(400, "bad trace id")
+        return from_langfuse(langfuse_read.trace, trace_id)
+
     @app.post("/observability/export", dependencies=[Depends(auth)])
     def export_traces(run_id: str | None = None, force: bool = False):
         """(Re)send one run, or every run, to Langfuse. Safe to repeat: ids are stable, so traces are updated."""

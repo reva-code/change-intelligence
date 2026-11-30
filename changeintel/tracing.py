@@ -199,8 +199,55 @@ def load_runs(store) -> list[dict]:
     return runs
 
 
+ACTIVE_STATES = {"running", "implementing", "testing", "repairing", "publishing"}
+STATUS_LEVEL = {"failed": "ERROR", "paused": "WARNING"}
+
+
+def legacy_trace_ids(run_id: str) -> list[str]:
+    """Trace ids of the earlier layout (one trace per run phase), to delete them from Langfuse."""
+    return [_hex(run_id, ph, "trace", n=32) for ph in ("analysis", "implementation")]
+
+
+def _session_status(run: dict, sid: str, sess: T.Session, is_last: bool) -> tuple[str, str | None]:
+    """completed | failed | paused | running, and why."""
+    from .agentic.runner import usage_limited
+    turns = [it for it in sess.main.items if isinstance(it, T.Turn)]
+    last_text = "".join(b.get("text", "") for b in (turns[-1].output if turns else []) if b["type"] == "text")
+    if turns and turns[-1].model == "<synthetic>" and usage_limited(last_text):
+        return "paused", usage_limited(last_text)
+    entry = next((e for e in run.get("llm_sessions", []) if e["session_id"] == sid), None)
+    if entry and entry.get("subtype") not in (None, "success"):
+        return "failed", f"the agent session ended with {entry['subtype']}"
+    state = run.get("state")
+    if is_last:
+        if state == "paused_limit":
+            return "paused", run.get("limit_message")
+        if state == "failed":
+            return "failed", (run.get("error") or "the run failed")[:300] if isinstance(run.get("error"), str) else "the run failed"
+        if state in ACTIVE_STATES and time.time() - sess.end < 180:
+            return "running", None
+    return "completed", None
+
+
+def _run_status(run: dict) -> str:
+    st = run.get("state") or ""
+    if st == "failed":
+        return "failed"
+    if st == "paused_limit":
+        return "paused"
+    if st in ACTIVE_STATES:
+        return "running"
+    if st.startswith("awaiting") or st in ("ready_for_pr", "needs_review"):
+        return "waiting"
+    return "completed"
+
+
 def build_run(store, run_id: str, all_runs: list[dict] | None = None, directory: Path | None = None) -> dict:
-    """Everything known about one run as observations + a cost/steps summary."""
+    """Everything known about one run as Langfuse observations + a cost/steps summary.
+
+    One trace per agent session (orchestrator, coder, code-reviewer), one per model call made before transcripts
+    were kept (claude CLI), and one "run timeline" trace with the engine's steps and the human actions. All of a
+    ticket's traces share the Langfuse session ticket-<n>; Langfuse adds the costs up per trace and per session."""
     run = store.get_run(run_id)
     if run is None:
         raise KeyError(run_id)
@@ -213,27 +260,29 @@ def build_run(store, run_id: str, all_runs: list[dict] | None = None, directory:
     acted += [(e["ts"], m.group(1)) for e in events if e["type"] in HUMAN_TYPES
               for m in [re.match(r"(user:\S+)", e["message"])] if m]
     user = min(acted)[1] if acted else None          # the first person who acted on the run
+    state = run.get("state")
 
-    phases: dict[str, dict] = {}
     obs: list[Obs] = []
     steps: list[dict] = []
     agents: dict[tuple, dict] = {}
+    traces: list[dict] = []
+    phase_cost_: dict[str, float] = {}
 
     def phase_of_stage(stage):
         return "analysis" if (stage or "ticket") in ANALYSIS_STAGES else "implementation"
 
-    def phase(name: str) -> dict:
-        if name not in phases:
-            trace_id = _hex(run_id, name, "trace", n=32)
-            phases[name] = {"trace_id": trace_id, "root": _hex(run_id, name, "root", n=16), "start": None, "end": None,
-                            "cost": 0.0, "stages": {}}
-        return phases[name]
+    def add_trace(trace_id, name, kind, agent, phase, status, start, end, cost, reason=None):
+        traces.append({"trace_id": trace_id, "name": name, "kind": kind, "agent": agent, "phase": phase,
+                       "status": status, "reason": reason, "start": start, "end": end, "cost_usd": round(cost, 6)})
+        phase_cost_[phase] = phase_cost_.get(phase, 0.0) + cost
 
-    def widen(p, start, end):
-        p["start"] = start if p["start"] is None else min(p["start"], start)
-        p["end"] = end if p["end"] is None else max(p["end"], end)
+    def trace_attrs(name, kind, agent, phase, status, inp=None, out=None):
+        return {"name": name, "session": f"ticket-{tid}", "user": user,
+                "tags": [f"ticket-{tid}", f"run-{run_id}", f"agent:{agent}", phase, f"status:{status}", kind],
+                "input": inp, "output": out,
+                "metadata": {"run_id": run_id, "ticket": tid, "title": ticket.get("title"), "agent": agent,
+                             "phase": phase, "status": status, "kind": kind, "run_state": state}}
 
-    # sessions with transcripts (the detailed part)
     sessions = []
     for s in run_sessions(run, all_runs, directory):
         loaded = T.load_session(s["session_id"], directory=directory)
@@ -241,137 +290,132 @@ def build_run(store, run_id: str, all_runs: list[dict] | None = None, directory:
             sessions.append((s, loaded))
     with_transcript = {s["session_id"] for s, _ in sessions}
     analysis_sid = (run.get("agent_session") or {}).get("session_id")
+    last_sid = max(sessions, key=lambda x: x[1].end)[1].session_id if sessions else None
 
-    # engine timeline: stages and events
+    # 1. the run timeline: engine stages, events and human actions (no model cost)
+    tl_trace = _hex(run_id, "timeline", "trace", n=32)
+    tl_root = _hex(run_id, "timeline", "root", n=16)
+    stages: dict[str, dict] = {}
     for e in events:
-        pname = phase_of_stage(e.get("stage"))
-        p = phase(pname)
-        widen(p, e["ts"], e["ts"])
-        st = p["stages"].setdefault(e.get("stage") or "run", {"start": e["ts"], "end": e["ts"], "n": 0})
-        st["end"] = e["ts"]
-        st["n"] += 1
         data = e.get("data") if isinstance(e.get("data"), dict) else {}
         meta = data.get("meta") or {}
         sid = meta.get("session_id") or (analysis_sid if e["message"].startswith("Agent session ended") else None)
-        parent = _hex(run_id, pname, "stage", e.get("stage"), n=16)
-        level = {"warning": "WARNING", "error": "ERROR"}.get(e["type"])
         if e["type"] == "llm" and meta.get("cost_usd") and sid not in with_transcript:
-            # a model call made before transcripts were kept (the claude CLI pipeline): cost, model and result only
+            # 2. a model call made before transcripts were kept (claude CLI pipeline): its own trace
             cost = float(meta["cost_usd"])
             dur = float(meta.get("duration_s") or 0)
-            o = _obs(run_id, f"ev{e['id']}", p["trace_id"], parent, f"{e.get('stage')} · claude CLI", "generation",
-                     e["ts"] - dur, e["ts"], output=e["message"], model=meta.get("model"),
-                     cost={"total": cost}, metadata={"stage": e.get("stage"), "turns": meta.get("num_turns") or meta.get("turns"),
-                                                    "note": "made before full transcripts were kept"})
+            pname = phase_of_stage(e.get("stage"))
+            label = f"{e.get('stage')} (claude CLI)"
+            t_id = _hex(run_id, "cli", e["id"], "trace", n=32)
+            name = f"#{tid} {label} · {run_id}"
+            o = _obs(run_id, f"ev{e['id']}", t_id, None, label, "generation", e["ts"] - dur, e["ts"],
+                     output=e["message"], model=meta.get("model"), cost={"total": cost},
+                     metadata={"stage": e.get("stage"), "turns": meta.get("num_turns") or meta.get("turns"),
+                               "note": "made before full transcripts were kept"},
+                     trace=trace_attrs(name, "cli-call", label, pname, "completed", out=e["message"]))
             obs.append(o)
-            p["cost"] += cost
-            key = (pname, f"{e.get('stage')} (claude CLI)")
-            a = agents.setdefault(key, {"phase": pname, "agent": key[1], "model": meta.get("model"), "turns": 0,
-                                        "tool_calls": 0, "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0,
-                                        "cache_write_tokens": 0, "cost_usd": 0.0, "runs": 0, "exact": True})
+            add_trace(t_id, name, "cli-call", label, pname, "completed", e["ts"] - dur, e["ts"], cost)
+            a = agents.setdefault((pname, label), {"phase": pname, "agent": label, "model": meta.get("model"), "turns": 0,
+                                                   "tool_calls": 0, "input_tokens": 0, "output_tokens": 0,
+                                                   "cache_read_tokens": 0, "cache_write_tokens": 0, "cost_usd": 0.0, "runs": 0})
             a["cost_usd"] += cost
             a["turns"] += int(meta.get("num_turns") or meta.get("turns") or 1)
             a["runs"] += 1
-            steps.append({"phase": pname, "kind": "agent", "name": key[1], "detail": e["message"][:200],
-                          "model": meta.get("model"), "start": e["ts"] - dur, "end": e["ts"], "cost_usd": cost})
+            steps.append({"phase": pname, "kind": "agent", "name": label, "detail": e["message"][:200],
+                          "model": meta.get("model"), "start": e["ts"] - dur, "end": e["ts"], "cost_usd": cost,
+                          "trace_id": t_id})
             continue
+        stage = e.get("stage") or "run"
+        st = stages.setdefault(stage, {"start": e["ts"], "end": e["ts"], "n": 0})
+        st["end"] = e["ts"]
+        st["n"] += 1
+        level = {"warning": "WARNING", "error": "ERROR"}.get(e["type"])
         human = e["type"] in HUMAN_TYPES or (e["type"] == "phase2" and data.get("actor"))
-        name = ("human · " if human else "") + e["message"][:140]
-        obs.append(_obs(run_id, f"ev{e['id']}", p["trace_id"], parent, name, "event", e["ts"], e["ts"],
+        obs.append(_obs(run_id, f"ev{e['id']}", tl_trace, _hex(run_id, "timeline", "stage", stage, n=16),
+                        ("human · " if human else "") + e["message"][:140], "event", e["ts"], e["ts"],
                         input=data.get("answers") if e["type"] == "answer" else None,
                         output=e["message"] if len(e["message"]) > 140 else None,
-                        metadata={"stage": e.get("stage"), "type": e["type"],
+                        metadata={"stage": stage, "type": e["type"],
                                   **{k: v for k, v in data.items() if k not in ("answers", "meta")}},
                         level=level, status=e["message"][:300] if level else None))
         if human or e["type"] in ("gate", "question"):
-            steps.append({"phase": pname, "kind": "human" if human else "gate", "name": e["message"][:160],
-                          "start": e["ts"], "end": e["ts"], "cost_usd": 0.0})
+            steps.append({"phase": phase_of_stage(stage), "kind": "human" if human else "gate", "name": e["message"][:160],
+                          "start": e["ts"], "end": e["ts"], "cost_usd": 0.0, "trace_id": tl_trace})
+    for stage, st in stages.items():
+        o = _obs(run_id, f"timeline:stage:{stage}", tl_trace, tl_root, f"stage · {stage}", "span", st["start"], st["end"],
+                 metadata={"events": st["n"]})
+        o["id"] = _hex(run_id, "timeline", "stage", stage, n=16)
+        obs.append(o)
+        steps.append({"phase": phase_of_stage(stage), "kind": "engine", "name": stage.replace("_", " "), "start": st["start"],
+                      "end": st["end"], "cost_usd": 0.0, "detail": f"{st['n']} timeline events", "trace_id": tl_trace})
+    if stages:
+        rs = _run_status(run)
+        art = (run.get("artifacts") or {}).get("ticket") or {}
+        inp = art.get("content") or {"id": tid, "title": ticket.get("title"), "description": ticket.get("description")}
+        im = run.get("implementation") or {}
+        out = {"state": state, "pull_request": (im.get("pr") or {}).get("url"), "risk": (run.get("risk") or {}).get("score"),
+               "limit": run.get("limit_message")}
+        start, end = min(v["start"] for v in stages.values()), max(v["end"] for v in stages.values())
+        name = f"#{tid} run timeline · {run_id}"
+        obs.append(Obs(id=tl_root, trace_id=tl_trace, parent=None, name="run timeline", type="chain", start=start, end=end,
+                       input=inp, output=out, metadata={"run_id": run_id, "state": state},
+                       level=STATUS_LEVEL.get(rs), status=run.get("limit_message") if rs == "paused" else None,
+                       trace=trace_attrs(name, "timeline", "engine", "run", rs, inp, out)))
+        add_trace(tl_trace, name, "timeline", "engine", "run", rs, start, end, 0.0)
 
-    for pname, p in phases.items():
-        for stage, st in p["stages"].items():
-            obs.append(_obs(run_id, f"{pname}:stage:{stage}", p["trace_id"], p["root"], f"stage · {stage}", "span",
-                            st["start"], st["end"], metadata={"events": st["n"]}))
-            # ids: the stage span id must match the parent used above
-            obs[-1]["id"] = _hex(run_id, pname, "stage", stage, n=16)
-            steps.append({"phase": pname, "kind": "engine", "name": stage.replace("_", " "), "start": st["start"],
-                          "end": st["end"], "cost_usd": 0.0, "detail": f"{st['n']} timeline events"})
-
-    # agent sessions
+    # 3. one trace per agent session
     for s, sess in sessions:
         pname = s["phase"]
-        p = phase(pname)
-        widen(p, sess.start, sess.end)
         label = s["agent"].split(" + ")[0]
-        sess_id = _hex(run_id, "session", sess.session_id, n=16)
-        attributed = sum(t.cost_usd for t in sess.main.turns())
-        obs.append(_obs(run_id, f"session:{sess.session_id}", p["trace_id"], p["root"], label, "agent", sess.start, sess.end,
+        t_id = _hex(run_id, "session", sess.session_id, "trace", n=32)
+        root = _hex(run_id, "session", sess.session_id, n=16)
+        status, reason = _session_status(run, sess.session_id, sess, sess.session_id == last_sid)
+        name = f"#{tid} {label} · {run_id}"
+        obs.append(_obs(run_id, f"session:{sess.session_id}", t_id, None, label, "agent", sess.start, sess.end,
                         input=sess.main.prompt, output=sess.main.final_text, model=sess.main.model,
-                        metadata={"session_id": sess.session_id, "agent_file": f"agents/{label}.md",
-                                  "cost_usd": round(sess.cost_usd, 6), "exact_cost": sess.exact_cost,
-                                  "cost_by_model": {k: round(v, 6) for k, v in sess.cost_by_model.items()}}))
-        obs[-1]["id"] = sess_id
-        _agent_obs(obs, run_id, p["trace_id"], sess_id, sess.main, label, agents, pname, steps, top=True)
+                        metadata={"session_id": sess.session_id, "agent_file": f"agents/{label}.md", "status": status},
+                        level=STATUS_LEVEL.get(status), status=reason,
+                        trace=trace_attrs(name, "agent-session", label, pname, status, sess.main.prompt,
+                                          sess.main.final_text)))
+        obs[-1]["id"] = root
+        _agent_obs(obs, run_id, t_id, root, sess.main, label, agents, pname, steps, top=True)
+        attributed = sum(t.cost_usd for t in sess.main.turns())
         unattributed = sess.cost_usd - attributed
         if unattributed > 1e-6:                   # Claude Code's own small calls (e.g. session titles)
-            obs.append(_obs(run_id, f"session:{sess.session_id}:internal", p["trace_id"], sess_id,
-                            "Claude Code internal calls", "generation", sess.end, sess.end, cost={"total": unattributed},
+            obs.append(_obs(run_id, f"session:{sess.session_id}:internal", t_id, root,
+                            "Claude Code internal", "generation", sess.end, sess.end, cost={"total": unattributed},
                             model=next((m for m in sess.cost_by_model if m not in {t.model for t in sess.main.turns()}), None),
                             metadata={"note": "cost Claude Code reported for its own helper calls (not an agent turn)"}))
-            key = (pname, "Claude Code internal")
-            a = agents.setdefault(key, {"phase": pname, "agent": key[1], "model": obs[-1].get("model"), "turns": 0,
-                                        "tool_calls": 0, "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0,
-                                        "cache_write_tokens": 0, "cost_usd": 0.0, "runs": 0, "exact": True})
+            a = agents.setdefault((pname, "Claude Code internal"), {"phase": pname, "agent": "Claude Code internal",
+                                  "model": obs[-1].get("model"), "turns": 0, "tool_calls": 0, "input_tokens": 0,
+                                  "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0, "cost_usd": 0.0, "runs": 0})
             a["cost_usd"] += unattributed
-        p["cost"] += sess.cost_usd
+        for st_ in steps:
+            st_.setdefault("trace_id", t_id)
+        add_trace(t_id, name, "agent-session", label, pname, status, sess.start, sess.end, sess.cost_usd, reason)
 
-    # phase roots (traces)
-    state = run.get("state")
-    total = 0.0
-    urls = trace_urls(tid, {k: v["trace_id"] for k, v in phases.items()})
-    for pname, p in phases.items():
-        if p["start"] is None:
-            continue
-        total += p["cost"]
-        if pname == "analysis":
-            art = (run.get("artifacts") or {}).get("ticket") or {}
-            inp = art.get("content") or {"id": tid, "title": ticket.get("title"), "description": ticket.get("description"),
-                                         "acceptance_criteria": ticket.get("acceptance_criteria")}
-            out = {"state": state, "summary": run.get("analysis_summary") or (run.get("agent_session") or {}).get("summary"),
-                   "risk": (run.get("risk") or {}).get("score"), "requirements": len((run.get("requirements") or {}).get("requirements", []))}
-        else:
-            im = run.get("implementation") or {}
-            inp = {"plan": [st.get("title") for st in (run.get("plan") or {}).get("steps", [])], "branch": im.get("branch")}
-            out = {"state": state, "pull_request": (im.get("pr") or {}).get("url"),
-                   "files_changed": len((im.get("diff") or {}).get("files", [])) if isinstance(im.get("diff"), dict) else None}
-        obs.append(Obs(id=p["root"], trace_id=p["trace_id"], parent=None, name=f"#{tid} {pname}", type="chain",
-                       start=p["start"], end=p["end"], input=inp, output=out,
-                       metadata={"run_id": run_id, "ticket": tid, "state": state, "cost_usd": round(p["cost"], 6)},
-                       trace={"name": f"#{tid} {pname} · {run_id}", "session": f"ticket-{tid}", "user": user,
-                              "tags": [f"ticket-{tid}", pname, f"run-{run_id}", state or "unknown"],
-                              "input": inp, "output": out,
-                              "metadata": {"run_id": run_id, "ticket": tid, "title": ticket.get("title"),
-                                           "cost_usd": round(p["cost"], 6), "cost_basis": "API-equivalent"}}))
-
-    # every observation carries the session + environment (Langfuse groups traces into sessions by it)
     for o in obs:
         o["session"] = f"ticket-{tid}"
         if user:
             o.setdefault("user", user)
 
+    urls = trace_urls(tid, {t["trace_id"]: t["trace_id"] for t in traces})
+    for t in traces:
+        t["url"] = urls.get(t["trace_id"])
+    traces.sort(key=lambda t: t["start"] or 0)
     agent_rows = sorted(agents.values(), key=lambda a: (a["phase"] != "analysis", -a["cost_usd"]))
     for a in agent_rows:
         a["cost_usd"] = round(a["cost_usd"], 6)
     steps.sort(key=lambda s: s["start"])
+    total = sum(t["cost_usd"] for t in traces)
     return {
         "run_id": run_id, "ticket_id": tid, "title": ticket.get("title") or run.get("title"), "state": state,
         "created_at": run["created_at"], "total_usd": round(total, 6),
-        "phases": [{"phase": k, "cost_usd": round(v["cost"], 6), "start": v["start"], "end": v["end"],
-                    "trace_url": urls.get(k)} for k, v in phases.items() if v["start"] is not None],
-        "by_model": _by_model(sessions, obs),
-        "agents": agent_rows, "steps": steps,
+        "phases": [{"phase": k, "cost_usd": round(v, 6)} for k, v in phase_cost_.items() if k != "run"],
+        "traces": traces, "by_model": _by_model(sessions, obs), "agents": agent_rows, "steps": steps,
         "sessions": [{"session_id": sess.session_id, "agent": s["agent"], "phase": s["phase"],
                       "cost_usd": round(sess.cost_usd, 6), "exact": sess.exact_cost} for s, sess in sessions],
-        "langfuse": {"session_url": session_url(tid), "traces": urls} if settings() else None,
+        "langfuse": {"session_url": session_url(tid)} if settings() else None,
         "cost_basis": "API-equivalent (runs use the Claude subscription)",
         "_observations": obs,
     }
@@ -415,12 +459,12 @@ def _agent_obs(obs, run_id, trace_id, parent, ar: T.AgentRun, label, agents, pna
             row["cost_usd"] += it.cost_usd
             own_cost += it.cost_usd
             output = it.output[0]["text"] if len(it.output) == 1 and it.output[0]["type"] == "text" else it.output
-            obs.append(_obs(run_id, f"turn:{it.id}:{parent}", trace_id, parent, f"{name} · turn {n}", "generation",
+            obs.append(_obs(run_id, f"turn:{it.id}:{parent}", trace_id, parent, name, "generation",
                             it.start, it.end, input=it.input, output=output, model=it.model,
                             usage={"input": u.get("input_tokens") or 0, "output": u.get("output_tokens") or 0,
                                    "cache_read_input_tokens": u.get("cache_read_input_tokens") or 0,
                                    "cache_creation_input_tokens": u.get("cache_creation_input_tokens") or 0},
-                            cost={"total": it.cost_usd}, metadata={"agent": name, "stop_reason": it.stop_reason},
+                            cost={"total": it.cost_usd}, metadata={"agent": name, "turn": n, "stop_reason": it.stop_reason},
                             level="ERROR" if it.model == "<synthetic>" else None))
         else:
             row["tool_calls"] += 1

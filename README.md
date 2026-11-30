@@ -65,10 +65,14 @@ Code login (no API key). Each role hands a document to the next; an adversarial 
 Every run is traced to the self-hosted Langfuse on http://localhost:3100 (shared with Agent Factory, its own
 project "Change Intelligence"). Keys: `~/.ax-demo-secrets/langfuse-change-intel.env` (or `LANGFUSE_*` env vars).
 
-- **Session `ticket-<n>`** groups everything ever done for a work item; inside it one **trace per run phase**
-  (`#14 analysis · <run>`, `#14 implementation · <run>`).
-- Inside a trace: the engine's stages and timeline events, human actions (`human · …`, attributed to the Backstage
-  user), and each agent session with its **subagents, model turns (full input/output, tokens, cost) and tool calls**.
+- **Session `ticket-<n>`** groups everything ever done for a work item. Inside it, **one trace per agent session**
+  (`#14 orchestrator · <run>`, `#14 coder · <run>`, `#14 code-reviewer · <run>`), one `#14 run timeline · <run>`
+  trace with the engine's stages and the human actions, and one trace per model call made before transcripts were
+  kept (`claude CLI`). Each trace is tagged `status:completed|failed|paused|running` (failed = ERROR, paused = WARNING).
+- Inside an agent trace: its subagents, every model turn (named after the agent; full input/output, tokens, cost)
+  and every tool call.
+- **Langfuse does the adding up.** The engine sends each model call's cost only; session, trace, run, model and
+  agent totals come from Langfuse's metrics API (`changeintel/langfuse_read.py`), and that is what Backstage shows.
 - Built from what the engine keeps plus the SDK's transcripts (`~/.claude/projects/<this dir>/<session>.jsonl`),
   so old runs are back-filled the same way: `python -m changeintel export-traces [--run ID] [--force]`.
   While the service runs, each run is re-sent a few seconds after its timeline moves; only new or changed
@@ -76,9 +80,10 @@ project "Change Intelligence"). Keys: `~/.ax-demo-secrets/langfuse-change-intel.
 - Cost is **API-equivalent** (runs use the Claude subscription): Claude Code's own per-model cost, shared over the
   turns by tokens, so it always adds up to what Claude Code reported. Runs made with the earlier claude CLI pipeline
   have cost, model and result per call, without turn-level detail.
-- Backstage: run view → **Cost & steps** (per agent, every step in order, links to the traces); main page →
-  **Spending** (total, by model, per ticket). API: `GET /costs`, `GET /runs/{id}/costs`, `POST /observability/export`.
-  CLI: `python -m changeintel costs`.
+- Backstage (numbers from Langfuse): main page → **Spending** (total, by model, per ticket) → **ticket page** (session
+  total, every trace with status and cost; expand a trace for cost per agent and its steps); run view → **Cost & steps**
+  (the same, for that run). API: `GET /langfuse/overview`, `GET /langfuse/sessions/{ticket}[?run_id=]`,
+  `GET /langfuse/traces/{id}`; `POST /observability/export`. CLI (engine's own figures): `python -m changeintel costs`.
 
 ## Graph model
 
