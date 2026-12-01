@@ -69,6 +69,55 @@ dl.gl dd{margin:0;color:var(--muted)}
 .pm{font-variant-numeric:tabular-nums;font-size:13px;white-space:nowrap}
 .pm .a{color:var(--good)}
 .tk .res{font-size:14px;border-top:1px solid var(--rule);padding-top:8px;margin-top:auto}
+.wf{margin-top:16px;display:grid;gap:14px}
+.wf-row{display:grid;gap:0;align-items:stretch}
+.wf-row.r6{grid-template-columns:repeat(6,minmax(0,1fr))}
+.wf-row.r4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.wf-lab{font:700 15px/1.2 "Space Grotesk",Inter,system-ui,sans-serif;margin-bottom:8px}
+.box{position:relative;border:1.5px solid var(--rule);border-radius:12px;padding:12px 12px 10px;margin-right:26px;background:var(--bg);display:flex;flex-direction:column;gap:6px}
+.wf-row .box:last-child{margin-right:0}
+.wf-row .box:not(:last-child)::after{content:"";position:absolute;right:-24px;top:50%;width:20px;height:2px;background:var(--muted)}
+.wf-row .box:not(:last-child)::before{content:"";position:absolute;right:-25px;top:calc(50% - 5px);border:6px solid transparent;border-left:8px solid var(--muted);border-right:0}
+.box .n{font:700 13px/1 "Space Grotesk",Inter,system-ui,sans-serif;color:var(--muted)}
+.box b{font-size:15px;line-height:1.25}
+.box span{font-size:13px;color:var(--muted);line-height:1.35}
+.who{align-self:flex-start;font-size:12px;border-radius:10px;padding:1px 8px;font-weight:600}
+.who.you{background:var(--mint);color:var(--mint-ink)}
+.who.ai{background:color-mix(in srgb,var(--s7) 18%,transparent);color:var(--ink)}
+.who.eng{background:var(--grid);color:var(--ink)}
+.box.you{border-color:color-mix(in srgb,var(--good) 55%,var(--rule))}
+.wf-gate{display:flex;align-items:center;gap:10px;font-size:14px;color:var(--muted);padding-left:6px}
+.wf-gate i{font-style:normal;font-size:20px;line-height:1}
+.wf-lf{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:12px;align-items:center;border:1.5px dashed var(--s7);border-radius:12px;padding:10px 14px;font-size:14px}
+.wf-lf b{font:700 15px/1.2 "Space Grotesk",Inter,system-ui,sans-serif}
+.wf-key{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--muted)}
+@media(max-width:900px){.wf-row.r6,.wf-row.r4{grid-template-columns:minmax(0,1fr);gap:22px}.box{margin-right:0}.wf-row .box:not(:last-child)::after{right:auto;left:24px;top:auto;bottom:-20px;width:2px;height:16px}.wf-row .box:not(:last-child)::before{right:auto;left:19px;top:auto;bottom:-24px;border:6px solid transparent;border-top:8px solid var(--muted);border-bottom:0}.wf-lf{grid-template-columns:minmax(0,1fr)}}
+.pick{display:flex;align-items:center;gap:10px;margin-top:6px;flex-wrap:wrap}
+.pick label{font-weight:600}
+.pick select{font:16px Inter,system-ui,sans-serif;padding:8px 12px;border-radius:10px;border:1px solid var(--rule);background:var(--bg);color:var(--ink);max-width:100%}
+.runbtns{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.runbtns button{font:600 14px Inter,system-ui,sans-serif;border:1.5px solid var(--rule);background:var(--bg);color:var(--ink);border-radius:20px;padding:6px 14px;cursor:pointer;min-height:36px}
+.runbtns button[aria-selected=true]{border-color:var(--ink);background:var(--ink);color:var(--bg)}
+.runbtns button i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px;vertical-align:0}
+.runhead{display:flex;flex-wrap:wrap;gap:6px 22px;margin:12px 0 4px;font-size:14px;color:var(--muted)}
+.runhead b{color:var(--ink)}
+.runhead .err{flex-basis:100%;color:var(--ink);background:var(--panel);border-left:3px solid var(--s8);padding:6px 10px;border-radius:4px}
+.box .det{list-style:none;margin:0;padding:0;display:grid;gap:3px;font-size:13px;color:var(--muted);line-height:1.35}
+.box .det li{overflow-wrap:anywhere}
+.box .foot2{display:flex;justify-content:space-between;gap:8px;font-size:13px;margin-top:auto;padding-top:4px}
+.box .stt{font-weight:600}
+.sd{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.sd.done,.box.s-done{--sc:var(--good)}
+.sd.failed,.box.s-failed{--sc:var(--s8)}
+.sd.paused,.box.s-paused{--sc:var(--s4)}
+.sd.waiting,.box.s-waiting{--sc:var(--s1)}
+.sd.running,.box.s-running{--sc:var(--s7)}
+.sd.nr,.box.s-nr{--sc:var(--old)}
+.sd{background:var(--sc)}
+.box.s-done,.box.s-failed,.box.s-paused,.box.s-waiting,.box.s-running{border-color:var(--sc);border-width:2px}
+.box.s-failed,.box.s-paused{background:color-mix(in srgb,var(--sc) 7%,var(--bg))}
+.box.s-nr{border-style:dashed;opacity:.6}
+.box .stt{color:var(--sc)}
 .foot{font-size:14px;color:var(--muted);border-top:1px solid var(--rule);padding-top:12px;margin-top:18px}
 .tablewrap{overflow-x:auto}
 table{border-collapse:collapse;width:100%;font-size:14px;margin-top:8px}
@@ -86,6 +135,27 @@ summary{cursor:pointer;color:var(--muted);font-size:14px}
   <h1 id="title">AI agent cost per ticket</h1>
   <p class="lede" id="finding"></p>
   <div class="kpis" id="kpis"></div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+  <h2>Follow a ticket</h2>
+  <p class="lede">Pick a ticket and one of its runs: every step of the workflow with what really happened, who did it and what it cost. Green boxes are where a person decides.</p>
+  <div class="pick">
+    <label for="tk-sel">Ticket</label>
+    <select id="tk-sel"></select>
+  </div>
+  <div class="runbtns" id="run-btns" role="tablist" aria-label="Runs of this ticket"></div>
+  <div class="runhead" id="run-head"></div>
+  <div class="wf">
+    <div><div class="wf-lab">Plan the change</div><div class="wf-row r6" id="row1"></div></div>
+    <div class="wf-gate"><i>↓</i> only after the plan is approved</div>
+    <div><div class="wf-lab">Build and check</div><div class="wf-row r4" id="row2"></div></div>
+    <div class="wf-key">
+      <span><i class="sd done"></i>done</span><span><i class="sd failed"></i>failed</span><span><i class="sd paused"></i>paused</span>
+      <span><i class="sd waiting"></i>waiting for a person</span><span><i class="sd running"></i>running</span><span><i class="sd nr"></i>not reached / skipped</span>
+      <span><span class="who you">You</span> a person</span><span><span class="who ai">AI</span> an agent</span><span><span class="who eng">Engine</span> no AI</span>
+    </div>
+  </div>
 </div></section>
 
 <section class="band" style="padding-top:0"><div class="wrap grid">
@@ -293,6 +363,40 @@ document.getElementById("n10").textContent = D.repeats.length
       return `#${rp.ticket}: ${usd(lo)} to ${usd(hi)} (${((hi - lo) / lo * 100).toFixed(0)}% apart)`; }).join("; ")
     + ". So a single run is a rough sample: compare averages over several runs before deciding a change worked."
   : "";
+
+// follow a ticket: dropdown -> runs -> the 10 steps with real data
+{
+const F = D.flows || [];
+const sel = document.getElementById("tk-sel"), btns = document.getElementById("run-btns"), head = document.getElementById("run-head");
+const r1 = document.getElementById("row1"), r2 = document.getElementById("row2");
+const SC = {done: "done", failed: "failed", paused: "paused", waiting: "waiting", running: "running", "not reached": "nr", skipped: "nr"};
+const SL = {done: "done", failed: "failed", paused: "paused", waiting: "waiting", running: "running", "not reached": "not reached", skipped: "skipped"};
+const RUNC = {pr_created: "--good", failed: "--s8", paused_limit: "--s4", rejected: "--s8"};
+const whoCls = w => w === "You" ? "you" : w === "Engine" ? "eng" : "ai";
+const when = t => t ? new Date(t * 1000).toLocaleString(undefined, {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) : "";
+sel.innerHTML = F.map((f, i) => `<option value="${i}">#${esc(f.ticket)} ${esc(f.title || "")} · ${f.runs.length} run${f.runs.length === 1 ? "" : "s"}</option>`).join("");
+const box = s => `<div class="box s-${SC[s.status] || "nr"} ${s.who === "You" ? "you" : ""}"><span class="n">${s.n}</span><span class="who ${whoCls(s.who)}">${esc(s.who)}</span><b>${esc(s.title)}</b>
+  <ul class="det">${(s.details || []).map(d => `<li>${esc(d)}</li>`).join("")}${s.url ? `<li><a href="${esc(s.url)}">open on GitHub</a></li>` : ""}</ul>
+  <div class="foot2"><span class="stt">${esc(SL[s.status] || s.status)}</span><span>${s.cost ? usd(s.cost) : ""}</span></div></div>`;
+function showRun(f, i) {
+  const r = f.runs[i];
+  [...btns.children].forEach((b, j) => b.setAttribute("aria-selected", j === i ? "true" : "false"));
+  head.innerHTML = `<span><b>Run ${r.run_no}</b> · ${esc(r.state_text)}</span><span>started ${esc(when(r.started))}</span>`
+    + `<span>setup: <b>${r.setup === "current" ? "current" : "old"}</b></span><span>cost: <b>${usd(r.cost)}</b>${r.orchestrator_cost ? ` (team lead ${usd(r.orchestrator_cost)})` : ""}</span>`
+    + (r.error ? `<span class="err">${esc(r.error)}</span>` : "");
+  r1.innerHTML = r.steps.filter(s => s.n <= 6).map(box).join("");
+  r2.innerHTML = r.steps.filter(s => s.n >= 7).map(box).join("");
+}
+function showTicket(k) {
+  const f = F[k];
+  if (!f) { head.textContent = "No runs for these tickets."; return; }
+  btns.innerHTML = f.runs.map((r, i) => `<button role="tab" aria-selected="false"><i style="background:var(${RUNC[r.state] || "--s1"})"></i>Run ${r.run_no} · ${esc(r.state_text.split(":")[0])}</button>`).join("");
+  [...btns.children].forEach((b, i) => b.addEventListener("click", () => showRun(f, i)));
+  showRun(f, f.runs.length - 1);
+}
+sel.addEventListener("change", () => showTicket(+sel.value));
+showTicket(0);
+}
 
 // what each ticket changed
 const KC = {code: css("--cur"), tests: css("--s3"), database: css("--s4")};
