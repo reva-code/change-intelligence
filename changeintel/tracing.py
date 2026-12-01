@@ -748,3 +748,37 @@ class LiveExporter:
             export_run(self.store, run_id)
         except Exception:
             log.warning("Langfuse export failed for run %s", run_id, exc_info=True)
+
+
+def reconcile(store, tickets: list[str] | None = None, tolerance: float = 0.001) -> list[dict]:
+    """Make Langfuse match the engine: re-send every trace whose total cost or step count in Langfuse differs from
+    what the engine knows (e.g. a later update was lost while Langfuse was overloaded), and delete traces Langfuse
+    has for a ticket that the engine no longer builds. Langfuse keeps the newest version of each observation."""
+    from . import langfuse_read as LR
+    cfg = settings()
+    if cfg is None:
+        return []
+    runs = load_runs(store)
+    out = []
+    for t in sorted({str(r["ticket_id"]) for r in runs if tickets is None or str(r["ticket_id"]) in tickets}):
+        built = {}
+        for r in runs:
+            if str(r["ticket_id"]) == t:
+                for o in build_run(store, r["id"], runs)["_observations"]:
+                    built.setdefault(o["trace_id"], []).append(o)
+        LR._cache.clear()
+        lf = {x["traceId"]: x for x in LR.metrics([("totalCost", "sum"), ("count", "count")], ["traceId"],
+                                                  [("sessionId", "=", f"ticket-{t}", "string")])}
+        for trace_id, obs in built.items():
+            want = sum((o.get("cost") or {}).get("total", 0) for o in obs)
+            have = lf.get(trace_id, {})
+            if abs((have.get("sum_totalCost") or 0) - want) > tolerance or (have.get("count_count") or 0) < len(obs):
+                n = send(obs, cfg)
+                SentLog(store).mark([(o["id"], to_otel(o)) for o in obs])
+                out.append({"ticket": t, "trace_id": trace_id, "action": "re-sent", "observations": n,
+                            "langfuse_usd": have.get("sum_totalCost") or 0, "engine_usd": want})
+        for trace_id in set(lf) - set(built):
+            import httpx
+            httpx.delete(f"{cfg['host']}/api/public/traces/{trace_id}", auth=(cfg["public_key"], cfg["secret_key"]), timeout=30)
+            out.append({"ticket": t, "trace_id": trace_id, "action": "deleted (not built by the engine)"})
+    return out

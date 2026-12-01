@@ -118,6 +118,26 @@ def suggestions(cmp: dict, data_dir: Path) -> list[dict]:
                     s = {"title": "Code reviewer stays on Sonnet", "status": "kept",
                          "why": f"Runs on {measured}.", "change": "None: your rule is that only the code reviewer uses Sonnet.",
                          "files": [f"agents/{name}.md"], "effect": "—"}
+                    if a["consistently_high"]:      # keep Sonnet, but make each Sonnet review count
+                        rid = "code-reviewer:rounds"
+                        out.append({"id": rid, "agent": name, "reason": "many_rounds",
+                                    "title": "Code reviewer: get it right before the Sonnet review",
+                                    "why": f"The code reviewer is {a['share']:.0%} of the cost and runs about "
+                                           f"{a['calls_per_ticket']:.0f} calls per run: the first review is usually "
+                                           "rejected (mostly missing tests from the plan), so every run pays for two "
+                                           "Sonnet reviews.",
+                                    "change": "Before handing over, the coder checks its own diff against the plan's "
+                                              "test list (implement-approved-plan skill); round 2 of the code review "
+                                              "gets only the previous issues and the diff since round 1 (review-code "
+                                              "skill) instead of the whole change again.",
+                                    "files": ["skills/implement-approved-plan/SKILL.md", "skills/review-code/SKILL.md",
+                                              "changeintel/implement.py"],
+                                    "effect": "fewer rejected first reviews, smaller second reviews; Sonnet stays",
+                                    "status": (dec.get(rid) or {}).get("status", "proposed"),
+                                    "consistently_high": True, "avg_cost_usd": a["avg_cost_usd"], "share": a["share"],
+                                    "decided_by": (dec.get(rid) or {}).get("by"), "decided_at": (dec.get(rid) or {}).get("at"),
+                                    "check": "Re-run #" + " and #".join(cmp["tickets"]) + ": cost should drop and tests "
+                                             "must not get worse (passed not lower, new failures not higher)."})
                 else:
                     s = {"title": f"{name}: use Haiku instead of Sonnet",
                          "status": "applied" if now == "haiku" else "proposed",

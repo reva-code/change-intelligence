@@ -18,6 +18,7 @@ def main(argv=None):
     q = sub.add_parser("impact", help="what is affected if I change NODE?"); q.add_argument("query"); q.add_argument("--change", default="modify")
     ex = sub.add_parser("export-traces", help="send runs (all, or --run ID) to Langfuse; safe to repeat")
     ex.add_argument("--run"); ex.add_argument("--force", action="store_true", help="send everything again")
+    ex.add_argument("--reconcile", action="store_true", help="re-send only traces whose Langfuse totals differ from the engine")
     sub.add_parser("costs", help="print spending per ticket")
     a = p.parse_args(argv)
 
@@ -48,6 +49,11 @@ def main(argv=None):
         from . import tracing
         if tracing.settings() is None:
             sys.exit("Langfuse is not configured (see changeintel/tracing.py)")
+        if a.reconcile:
+            for x in tracing.reconcile(ctx.store):
+                print(f"#{x['ticket']:<5} {x['trace_id'][:8]}  {x['action']}" + (f"  (Langfuse ${x['langfuse_usd']:.4f} -> engine ${x['engine_usd']:.4f})" if "engine_usd" in x else ""))
+            print("reconciled")
+            return
         runs = tracing.load_runs(ctx.store)
         ids = [a.run] if a.run else [r["id"] for r in sorted(runs, key=lambda r: r["created_at"])]
         for rid in ids:

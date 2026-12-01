@@ -280,3 +280,30 @@ def test_langfuse_reader_refuses_when_langfuse_is_off():
     from changeintel import langfuse_read as LR
     with pytest.raises(LR.LangfuseUnavailable):
         LR.overview()
+
+
+def test_reconcile_resends_only_traces_whose_langfuse_totals_differ(tmp_path, monkeypatch):
+    t0 = time.time() - 100
+    write_transcript(tmp_path, t0)
+    monkeypatch.setenv("CI_TRANSCRIPTS_DIR", str(tmp_path))
+    store = Store(tmp_path / "db.sqlite")
+    make_run(store, t0)
+    monkeypatch.setattr(TR, "settings", lambda: {"host": "http://lf", "public_key": "p", "secret_key": "s"})
+    obs = TR.build_run(store, "r1", TR.load_runs(store))["_observations"]
+    by_trace = {}
+    for o in obs:
+        by_trace.setdefault(o["trace_id"], []).append(o)
+    good, stale = list(by_trace)
+    from changeintel import langfuse_read as LR
+    rows = [{"traceId": good, "sum_totalCost": sum((o.get("cost") or {}).get("total", 0) for o in by_trace[good]), "count_count": len(by_trace[good])},
+            {"traceId": stale, "sum_totalCost": 0.0001, "count_count": len(by_trace[stale])},
+            {"traceId": "f" * 32, "sum_totalCost": 0, "count_count": 1}]
+    monkeypatch.setattr(LR, "metrics", lambda *a, **k: rows)
+    sent, deleted = [], []
+    monkeypatch.setattr(TR, "send", lambda o, cfg=None, **k: sent.append({x["trace_id"] for x in o}) or len(o))
+    import httpx
+    monkeypatch.setattr(httpx, "delete", lambda url, **k: deleted.append(url))
+    out = TR.reconcile(store)
+    assert sent == [{stale}]                                   # only the trace whose total differs
+    assert deleted == ["http://lf/api/public/traces/" + "f" * 32]
+    assert [x["action"] for x in out] == ["re-sent", "deleted (not built by the engine)"]

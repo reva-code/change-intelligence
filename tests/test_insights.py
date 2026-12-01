@@ -30,6 +30,7 @@ def test_rules_become_suggestions_with_status(tmp_path):
     out = {s["id"]: s for s in I.suggestions(cmp_fixture(), tmp_path)}
     assert out["coder:expensive_model"]["status"] == "applied"           # agents/coder.md is on haiku now
     assert out["code-reviewer:expensive_model"]["status"] == "kept"      # the user's rule
+    assert out["code-reviewer:rounds"]["status"] == "proposed"           # but it still gets a way to cost less
     assert out["coder:reads_a_lot"]["status"] == "proposed" and "48,000" in out["coder:reads_a_lot"]["why"]
     assert out["qa:writes_a_lot"]["files"] == ["skills/write-test-strategy/SKILL.md", "agents/qa.md"]
     assert "qa:reads_a_lot" not in out                                    # folded into the QA fix
