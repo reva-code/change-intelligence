@@ -98,6 +98,13 @@ consistently high = top 3 in every compared ticket or ≥ 20% of the cost; reaso
 setup appears as its own column. A change stays only if the cost drops and **tests do not get worse**.
 Langfuse dashboards: "Ticket cost" (one ticket) and "Compare tickets" (#14 vs #15).
 
+## Cost report (standalone HTML)
+
+`python -m changeintel report [--tickets 14,15,16,17,18] [--out reports/agent-cost-report.html]` writes one
+self-contained page (Chart.js embedded, works offline) from Langfuse's numbers: cost of every run, cost per run by
+agent, each agent before/after, tokens read and written per agent, total per ticket (incl. failed/paused) and
+tickets run twice. Every graph has a plain-words "what it shows / what to notice" caption. `reports/` is git-ignored.
+
 ## Graph model
 
 Nodes: repository, module, package, file, class, test, method, test_method, endpoint, table, event,

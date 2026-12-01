@@ -1,4 +1,4 @@
-"""CLI: python -m changeintel {serve,index,baseline,create-demo-ticket,impact,export-traces,costs}"""
+"""CLI: python -m changeintel {serve,index,baseline,create-demo-ticket,impact,export-traces,costs,report}"""
 from __future__ import annotations
 
 import argparse
@@ -20,6 +20,8 @@ def main(argv=None):
     ex.add_argument("--run"); ex.add_argument("--force", action="store_true", help="send everything again")
     ex.add_argument("--reconcile", action="store_true", help="re-send only traces whose Langfuse totals differ from the engine")
     sub.add_parser("costs", help="print spending per ticket")
+    rp = sub.add_parser("report", help="write a standalone HTML cost report (numbers from Langfuse)")
+    rp.add_argument("--tickets", default="14,15,16,17,18"); rp.add_argument("--out", default="reports/agent-cost-report.html")
     a = p.parse_args(argv)
 
     from .api import Context, Settings, create_app
@@ -60,6 +62,11 @@ def main(argv=None):
             r = tracing.export_run(ctx.store, rid, runs, force=a.force)
             print(f"run {rid}  ticket #{r['ticket_id']:<5} {r['observations']:5} observations ({r['sent']:4} new/changed sent)"
                   f"  ${r['cost_usd']:.4f}")
+    elif a.cmd == "report":
+        from .report import write
+        out = write(ctx.store, ctx.s.data, [t.strip() for t in a.tickets.split(",") if t.strip()],
+                    Path(__file__).resolve().parent.parent / a.out if not Path(a.out).is_absolute() else Path(a.out))
+        print(f"wrote {out}")
     elif a.cmd == "costs":
         from . import tracing
         ov = tracing.cost_overview(ctx.store)

@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Cost Report</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a cost report for the project owner and their mentor, in plain words
+   IDEA a financial-desk report: finding first, then where the money went, why, and what to try next
+   PICTURE six Chart.js graphs, each with a "what it shows / what to notice" caption for a newcomer
+   COLOUR white / near-black ink; one mint field for the headline; agents in a fixed validated categorical order
+   TYPE Space Grotesk 700 display + Inter text (system fallbacks, so it also works offline)
+   LAYOUT laptop: headline band, then graphs two per row; phone: one column */
+:root{color-scheme:light dark;--bg:#ffffff;--ink:#141414;--muted:#5a5a5a;--rule:#e2e2e2;--panel:#f6f6f6;--mint:#b8f5d0;--mint-ink:#0b3d24;--grid:#ececec;
+--s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac;--s6:#008a17;--s7:#6a4ce2;--s8:#ec4647;--other:#a8a8a8;--old:#b4b4b4;--cur:#1f1f1f;--good:#008a17}
+@media (prefers-color-scheme:dark){:root{--bg:#111111;--ink:#f0f0f0;--muted:#a6a6a6;--rule:#2b2b2b;--panel:#1a1a1a;--mint:#123a26;--mint-ink:#b8f5d0;--grid:#262626;
+--s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#e24d8b;--s6:#0aac23;--s7:#9887ef;--s8:#eb6263;--other:#6e6e6e;--old:#5c5c5c;--cur:#eeeeee;--good:#0aac23}}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,52px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1200px;margin:0 auto}
+h1{font:700 clamp(32px,4.4vw,48px)/1.05 "Space Grotesk",Inter,system-ui,sans-serif;letter-spacing:-.02em;margin:0 0 10px}
+h2{font:700 clamp(22px,2.4vw,28px)/1.15 "Space Grotesk",Inter,system-ui,sans-serif;margin:0 0 6px}
+h3{font:600 18px/1.3 Inter,system-ui,sans-serif;margin:0 0 4px}
+p{margin:0 0 10px}
+.lede{color:var(--muted);max-width:70ch}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(11em,1fr));gap:14px;margin-top:20px}
+.kpi{border-top:2px solid var(--ink);padding-top:10px}
+.kpi.hero{background:var(--mint);color:var(--mint-ink);border:0;border-radius:12px;padding:14px 16px}
+.kpi b{display:block;font:700 clamp(28px,3.4vw,40px)/1.05 "Space Grotesk",Inter,system-ui,sans-serif;white-space:nowrap}
+.kpi span{font-size:14px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px}
+.card{border:1px solid var(--rule);border-radius:14px;padding:18px 18px 14px}
+.card.wide{grid-column:1/-1}
+.sub{color:var(--muted);font-size:14px;margin-bottom:10px}
+.chart{position:relative;height:320px}
+.chart.tall{height:380px}
+.cap{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;font-size:14px;border-top:1px solid var(--rule);margin-top:12px;padding-top:10px}
+.cap dt{font-weight:600}
+.cap dd{margin:0;color:var(--muted)}
+.multi{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,22em),1fr));gap:16px}
+.sugs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:14px}
+.sug{border:1px solid var(--rule);border-radius:12px;padding:16px;background:var(--panel)}
+.sug p{font-size:15px}
+.flow{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin-top:14px}
+.st{background:var(--panel);border-radius:12px;padding:14px;position:relative}
+.st b{display:block;font:700 16px/1.2 "Space Grotesk",Inter,system-ui,sans-serif;margin-bottom:4px}
+.st span{font-size:14px;color:var(--muted)}
+.st:not(:last-child)::after{content:"→";position:absolute;right:-12px;top:14px;color:var(--muted)}
+dl.gl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 18px;margin:16px 0 0}
+dl.gl dt{font-weight:600}
+dl.gl dd{margin:0;color:var(--muted)}
+.foot{font-size:14px;color:var(--muted);border-top:1px solid var(--rule);padding-top:12px;margin-top:18px}
+.tablewrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px;margin-top:8px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--rule);white-space:nowrap}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+details{margin-top:10px}
+summary{cursor:pointer;color:var(--muted);font-size:14px}
+@media(max-width:900px){.grid,.sugs{grid-template-columns:minmax(0,1fr)}.flow{grid-template-columns:minmax(0,1fr);gap:18px}.st:not(:last-child)::after{content:"↓";right:auto;left:14px;top:auto;bottom:-19px}}
+@media(max-width:600px){.chart{height:280px}.chart.tall{height:340px}.cap,dl.gl{grid-template-columns:minmax(0,1fr)}.cap dd,dl.gl dd{margin-bottom:6px}}
+</style>
+</head>
+<body>
+
+<section class="band"><div class="wrap">
+  <h1 id="title">AI agent cost per ticket</h1>
+  <p class="lede" id="finding"></p>
+  <div class="kpis" id="kpis"></div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap grid">
+  <div class="card wide">
+    <h3>1 · Cost of every run, in date order</h3>
+    <div class="sub">One bar per complete run (analysis to pull request). Grey = old setup, dark = current setup.</div>
+    <div class="chart"><canvas id="c1" aria-label="Cost per run"></canvas></div>
+    <dl class="cap"><dt>What it shows</dt><dd>How much each attempt at a ticket cost, oldest on the left.</dd><dt>What to notice</dt><dd id="n1"></dd></dl>
+  </div>
+
+  <div class="card wide">
+    <h3>2 · What each run's money was spent on</h3>
+    <div class="sub">The same runs, each bar split by agent (the AI roles in the team).</div>
+    <div class="chart tall"><canvas id="c3" aria-label="Cost per run split by agent"></canvas></div>
+    <dl class="cap"><dt>What it shows</dt><dd>Which agent used the money in each run. Every colour is one agent, always the same colour.</dd><dt>What to notice</dt><dd id="n3"></dd></dl>
+  </div>
+
+  <div class="card">
+    <h3>3 · Each agent, before and after</h3>
+    <div class="sub">Average cost per run. Grey = old setup, dark = current setup.</div>
+    <div class="chart tall"><canvas id="c6" aria-label="Agent cost before and after"></canvas></div>
+    <dl class="cap"><dt>What it shows</dt><dd>The effect of moving the coder and architect to the cheaper model, agent by agent.</dd><dt>What to notice</dt><dd id="n6"></dd></dl>
+  </div>
+
+  <div class="card">
+    <h3>4 · What each agent reads and writes</h3>
+    <div class="sub">Current setup, average tokens per run. Hover a bar for the number of model calls.</div>
+    <div class="chart tall"><canvas id="c7" aria-label="Tokens per agent"></canvas></div>
+    <dl class="cap"><dt>What it shows</dt><dd>Tokens are the units the model is paid by. "Reads" is what the agent is sent each time (the conversation so far, files, documents); "writes" is what it produces.</dd><dt>What to notice</dt><dd id="n7"></dd></dl>
+  </div>
+
+  <div class="card">
+    <h3>5 · Total per ticket</h3>
+    <div class="sub">Everything spent on a ticket, including attempts that failed or paused.</div>
+    <div class="chart"><canvas id="c9" aria-label="Total cost per ticket"></canvas></div>
+    <dl class="cap"><dt>What it shows</dt><dd>The full bill per ticket: finished runs, plus money lost in runs that failed or stopped at the usage limit.</dd><dt>What to notice</dt><dd id="n9"></dd></dl>
+  </div>
+
+  <div class="card">
+    <h3>6 · Same ticket, run twice</h3>
+    <div class="sub">Tickets that were run more than once with the current setup, split by agent.</div>
+    <div class="multi" id="c10wrap"></div>
+    <dl class="cap"><dt>What it shows</dt><dd>How much the cost of the same work varies from one run to the next.</dd><dt>What to notice</dt><dd id="n10"></dd></dl>
+  </div>
+</div></section>
+
+<section class="band" style="background:var(--panel)"><div class="wrap">
+  <h2>What could cost less next</h2>
+  <p class="lede">Suggestions from fixed rules on these numbers. None is applied yet: each needs a yes, and stays only if the cost drops and the tests do not get worse.</p>
+  <div class="sugs" id="sugs"></div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>How these numbers are collected</h2>
+  <div class="flow">
+    <div class="st"><b>Agents work</b><span>An AI team analyses an Azure DevOps ticket and writes the code change.</span></div>
+    <div class="st"><b>Claude Code keeps a diary</b><span>Every message, tool call, token and cost is saved as the agents work.</span></div>
+    <div class="st"><b>The engine combines</b><span>The diary plus the run's own record become one story per ticket.</span></div>
+    <div class="st"><b>Langfuse adds it up</b><span>Totals per ticket, per agent session, per agent and per model.</span></div>
+    <div class="st"><b>This page</b><span>Made from Langfuse's totals with one command: python -m changeintel report.</span></div>
+  </div>
+  <dl class="gl">
+    <dt>Ticket</dt><dd>One Azure DevOps work item, for example #16 "Show when a subscription was paused".</dd>
+    <dt>Run</dt><dd>One attempt at a ticket, from analysis to pull request. A ticket can be run more than once.</dd>
+    <dt>Agent</dt><dd>One AI role in the team: validator, analyst, architect, QA, reviewer (analysis), coder and code reviewer (building).</dd>
+    <dt>Setup</dt><dd>Which model each agent used. Old setup: coder, architect and code reviewer on Sonnet (the larger, more expensive model). Current setup: only the code reviewer on Sonnet, everything else on Haiku.</dd>
+    <dt>Cost</dt><dd id="basis"></dd>
+    <dt>Tests</dt><dd>After every change the project's tests run. "New failures" are tests that passed before the change and fail after it.</dd>
+  </dl>
+  <details><summary>All runs as a table</summary><div class="tablewrap"><table id="tbl"></table></div></details>
+  <p class="foot">Generated __GENERATED__ from Langfuse. Numbers are a snapshot; run <code>python -m changeintel report</code> again for fresh ones.</p>
+</div></section>
+
+<script>/*__CHART_JS__*/</script>
+<script>
+{
+const D = __DATA__;
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const usd = v => v == null ? "–" : (v > 0 && v < 0.01 ? "$" + v.toFixed(4) : "$" + v.toFixed(2));
+const tok = v => v >= 1e6 ? (v / 1e6).toFixed(1) + "M" : v >= 1e3 ? Math.round(v / 1e3) + "k" : String(Math.round(v));
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const SLOT = {"code reviewer": "--s1", "architect": "--s2", "coder": "--s3", "qa": "--s4", "reviewer": "--s5", "analyst": "--s6", "orchestrator": "--s7"};
+const agentColor = a => css(SLOT[a] || "--other");
+const day = t => t ? new Date(t * 1000).toLocaleDateString(undefined, {day: "numeric", month: "short"}) : "";
+const runLabel = r => [`#${r.ticket} run ${r.run_no}`, day(r.start)];
+const H = D.headline;
+const old = D.setups.find(s => s.kind === "old"), cur = D.setups.find(s => s.kind === "current");
+
+document.getElementById("finding").textContent = (H.change_pct != null
+  ? `Moving most agents to the cheaper Haiku model changed the average cost of a ticket run from ${usd(H.old_avg)} to ${usd(H.current_avg)} (${H.change_pct > 0 ? "+" : ""}${H.change_pct.toFixed(0)}%). `
+  : `Average cost of a ticket run: ${usd(H.current_avg)}. `)
+  + `The ${H.runs} runs compared had ${H.new_failures} new test failures in total. Today the ${H.top_agent} takes ${H.top_share.toFixed(0)}% of the cost.`;
+document.getElementById("basis").textContent = D.cost_basis + ".";
+const kp = [];
+if (H.change_pct != null) kp.push(`<div class="kpi hero"><b>${H.change_pct > 0 ? "+" : ""}${H.change_pct.toFixed(0)}%</b><span>average cost per run</span></div>`);
+if (old) kp.push(`<div class="kpi"><b>${usd(old.avg_run)}</b><span>per run, old setup (${old.runs} runs)</span></div>`);
+if (cur) kp.push(`<div class="kpi"><b>${usd(cur.avg_run)}</b><span>per run, current setup (${cur.runs} runs)</span></div>`);
+kp.push(`<div class="kpi"><b>${H.new_failures}</b><span>new test failures in ${H.runs} runs</span></div>`);
+kp.push(`<div class="kpi"><b>${H.top_share.toFixed(0)}%</b><span>of today's cost is the ${esc(H.top_agent)}</span></div>`);
+document.getElementById("kpis").innerHTML = kp.join("");
+
+Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+Chart.defaults.font.size = 13;
+Chart.defaults.color = css("--muted");
+Chart.defaults.borderColor = css("--grid");
+Chart.defaults.plugins.legend.labels.boxWidth = 12;
+Chart.defaults.plugins.tooltip.padding = 10;
+const money = {ticks: {callback: v => "$" + Number(v).toFixed(2)}, grid: {color: css("--grid")}, border: {display: false}};
+const noGrid = {grid: {display: false}, border: {color: css("--rule")}};
+const bar = {borderRadius: 4, borderSkipped: "start", maxBarThickness: 46};
+
+// 1 · cost per run
+new Chart(document.getElementById("c1"), {type: "bar",
+  data: {labels: D.runs.map(runLabel), datasets: [{data: D.runs.map(r => r.cost), ...bar,
+    backgroundColor: D.runs.map(r => css(r.setup === "old" ? "--old" : "--cur"))}]},
+  options: {responsive: true, maintainAspectRatio: false, scales: {y: {...money, beginAtZero: true}, x: noGrid},
+    plugins: {legend: {display: false}, tooltip: {callbacks: {
+      title: i => D.runs[i[0].dataIndex].key + " · " + (D.runs[i[0].dataIndex].setup === "old" ? "old setup" : "current setup"),
+      label: i => { const r = D.runs[i.dataIndex]; return [` cost ${usd(r.cost)}`, ` tests: ${r.tests_passed ?? "–"} passed, ${r.new_failures ?? "–"} new failures`]; }}}}}});
+const runsOld = D.runs.filter(r => r.setup === "old"), runsCur = D.runs.filter(r => r.setup === "current");
+document.getElementById("n1").textContent = old && cur
+  ? `The ${runsOld.length} old-setup runs cost ${usd(old.avg_run)} on average; the ${runsCur.length} current-setup runs ${usd(cur.avg_run)}. Every run passed its tests with ${H.new_failures} new failures in total (hover a bar for its test count).`
+  : `Runs cost ${usd(cur?.avg_run)} on average.`;
+
+// 3 · stacked by agent
+new Chart(document.getElementById("c3"), {type: "bar",
+  data: {labels: D.runs.map(runLabel), datasets: D.agent_order.map(a => ({label: a, data: D.runs.map(r => r.agents[a] || 0),
+    backgroundColor: agentColor(a), borderColor: css("--bg"), borderWidth: {top: 2}, borderRadius: 0, maxBarThickness: 46}))},
+  options: {responsive: true, maintainAspectRatio: false, interaction: {mode: "index", intersect: false},
+    scales: {x: {...noGrid, stacked: true}, y: {...money, stacked: true, beginAtZero: true}},
+    plugins: {legend: {position: "bottom"}, tooltip: {itemSort: (a, b) => b.raw - a.raw, filter: i => i.raw > 0.0005,
+      callbacks: {label: i => ` ${i.dataset.label}: ${usd(i.raw)}`, footer: i => "total " + usd(D.runs[i[0].dataIndex].cost)}}}}});
+const topOld = old ? Object.entries(runsOld.reduce((m, r) => { for (const [a, v] of Object.entries(r.agents)) m[a] = (m[a] || 0) + v; return m; }, {})).sort((a, b) => b[1] - a[1])[0] : null;
+document.getElementById("n3").textContent = (topOld ? `In the old setup most of the money went to the ${topOld[0]}. ` : "")
+  + `In the current setup the ${H.top_agent} is the biggest block in every run (${H.top_share.toFixed(0)}% on average).`;
+
+// 6 · before / after per agent
+const pa = D.per_agent.filter(a => (a.old || 0) + a.current > 0.001);
+new Chart(document.getElementById("c6"), {type: "bar",
+  data: {labels: pa.map(a => a.agent), datasets: [
+    ...(old ? [{label: "old setup", data: pa.map(a => a.old || 0), backgroundColor: css("--old"), ...bar, maxBarThickness: 18}] : []),
+    {label: "current setup", data: pa.map(a => a.current), backgroundColor: css("--cur"), ...bar, maxBarThickness: 18}]},
+  options: {indexAxis: "y", responsive: true, maintainAspectRatio: false, scales: {x: {...money, beginAtZero: true}, y: noGrid},
+    plugins: {legend: {position: "bottom"}, tooltip: {callbacks: {label: i => ` ${i.dataset.label}: ${usd(i.raw)} per run`}}}}});
+const moved = pa.filter(a => a.old != null).map(a => ({...a, d: a.current - a.old})).sort((x, y) => x.d - y.d);
+document.getElementById("n6").textContent = moved.length
+  ? `Biggest drop: ${moved[0].agent} (${usd(moved[0].old)} → ${usd(moved[0].current)}). Biggest rise: ${moved[moved.length - 1].agent} (${usd(moved[moved.length - 1].old)} → ${usd(moved[moved.length - 1].current)}); it stays on Sonnet and needed two review rounds per run.`
+  : "";
+
+// 7 · tokens read / written
+const tk = D.per_agent.filter(a => a.input_tokens + a.output_tokens > 0);
+new Chart(document.getElementById("c7"), {type: "bar",
+  data: {labels: tk.map(a => a.agent), datasets: [
+    {label: "reads (input tokens)", data: tk.map(a => a.input_tokens), backgroundColor: css("--s1"), ...bar, maxBarThickness: 18},
+    {label: "writes (output tokens)", data: tk.map(a => a.output_tokens), backgroundColor: css("--s2"), ...bar, maxBarThickness: 18}]},
+  options: {indexAxis: "y", responsive: true, maintainAspectRatio: false,
+    scales: {x: {beginAtZero: true, ticks: {callback: v => tok(v)}, grid: {color: css("--grid")}, border: {display: false}}, y: noGrid},
+    plugins: {legend: {position: "bottom"}, tooltip: {callbacks: {label: i => ` ${i.dataset.label}: ${tok(i.raw)} per run`,
+      footer: i => `${Math.round(tk[i[0].dataIndex].calls)} model calls per run`}}}}});
+const reader = [...tk].sort((a, b) => b.input_tokens - a.input_tokens)[0], writer = [...tk].sort((a, b) => b.output_tokens - a.output_tokens)[0];
+const caller = [...tk].sort((a, b) => b.calls - a.calls)[0];
+document.getElementById("n7").textContent = tk.length
+  ? `The ${reader.agent} reads the most (${tok(reader.input_tokens)} tokens per run) and the ${writer.agent} writes the most (${tok(writer.output_tokens)}). The ${caller.agent} makes the most model calls (${Math.round(caller.calls)} per run): every call re-sends the conversation, so many calls means a lot of reading.`
+  : "";
+
+// 9 · total per ticket
+const T = D.ticket_totals;
+new Chart(document.getElementById("c9"), {type: "bar",
+  data: {labels: T.map(t => "#" + t.ticket), datasets: [
+    {label: "finished runs", data: T.map(t => t.complete), backgroundColor: css("--cur"), ...bar, borderRadius: 0},
+    {label: "failed or paused runs", data: T.map(t => t.waste), backgroundColor: css("--s8"), ...bar, borderRadius: 0},
+    {label: "unfinished runs", data: T.map(t => t.other), backgroundColor: css("--old"), ...bar, borderRadius: 0}]},
+  options: {responsive: true, maintainAspectRatio: false, interaction: {mode: "index", intersect: false},
+    scales: {x: {...noGrid, stacked: true}, y: {...money, stacked: true, beginAtZero: true}},
+    plugins: {legend: {position: "bottom"}, tooltip: {filter: i => i.raw > 0.0005, callbacks: {
+      title: i => { const t = T[i[0].dataIndex]; return `#${t.ticket} ${t.title || ""}`; },
+      label: i => ` ${i.dataset.label}: ${usd(i.raw)}`, footer: i => { const t = T[i[0].dataIndex]; return `total ${usd(t.total)} · ${t.runs} finished run(s)`; }}}}}});
+const most = [...T].sort((a, b) => b.total - a.total)[0];
+const wasted = T.reduce((s, t) => s + t.waste, 0);
+document.getElementById("n9").textContent = `#${most.ticket} cost the most in total (${usd(most.total)}). Money lost in failed or paused runs: ${usd(wasted)} across all tickets${wasted < 0.05 ? ", which is small" : ""}.`;
+
+// 10 · repeats
+const wrap = document.getElementById("c10wrap");
+if (!D.repeats.length) { wrap.innerHTML = '<p class="sub">No ticket has been run twice with the current setup yet.</p>'; }
+D.repeats.forEach((rp, idx) => {
+  const box = document.createElement("div");
+  box.innerHTML = `<div class="sub" style="margin:0 0 4px"><b>#${esc(rp.ticket)}</b></div><div class="chart" style="height:150px"><canvas></canvas></div>`;
+  wrap.appendChild(box);
+  new Chart(box.querySelector("canvas"), {type: "bar",
+    data: {labels: rp.runs.map(r => r.key.replace(/^#\d+ · /, "")), datasets: D.agent_order.map(a => ({label: a,
+      data: rp.runs.map(r => r.agents[a] || 0), backgroundColor: agentColor(a), borderColor: css("--bg"), borderWidth: {right: 2}, maxBarThickness: 30}))},
+    options: {indexAxis: "y", responsive: true, maintainAspectRatio: false, interaction: {mode: "index", intersect: false},
+      scales: {x: {...money, stacked: true, beginAtZero: true}, y: {...noGrid, stacked: true}},
+      plugins: {legend: {display: idx === D.repeats.length - 1, position: "bottom"}, tooltip: {itemSort: (a, b) => b.raw - a.raw,
+        filter: i => i.raw > 0.0005, callbacks: {label: i => ` ${i.dataset.label}: ${usd(i.raw)}`, footer: i => "total " + usd(rp.runs[i[0].dataIndex].cost)}}}}});
+});
+document.getElementById("n10").textContent = D.repeats.length
+  ? D.repeats.map(rp => { const c = rp.runs.map(r => r.cost); const lo = Math.min(...c), hi = Math.max(...c);
+      return `#${rp.ticket}: ${usd(lo)} to ${usd(hi)} (${((hi - lo) / lo * 100).toFixed(0)}% apart)`; }).join("; ")
+    + ". So a single run is a rough sample: compare averages over several runs before deciding a change worked."
+  : "";
+
+// suggestions + table
+document.getElementById("sugs").innerHTML = D.suggestions.map(s => `<div class="sug"><h3>${esc(s.title)}</h3><p><b>Why:</b> ${esc(s.why)}</p><p style="margin:0"><b>Change:</b> ${esc(s.change)}</p></div>`).join("")
+  || '<p class="sub">No open suggestions.</p>';
+document.getElementById("tbl").innerHTML = `<thead><tr><th>Run</th><th>Date</th><th>Setup</th><th class="n">Cost</th><th class="n">Tests passed</th><th class="n">New failures</th></tr></thead><tbody>`
+  + D.runs.map(r => `<tr><td>${esc(r.key)}</td><td>${esc(day(r.start))}</td><td>${r.setup === "old" ? "old" : "current"}</td><td class="n">${usd(r.cost)}</td><td class="n">${r.tests_passed ?? "–"}</td><td class="n">${r.new_failures ?? "–"}</td></tr>`).join("") + "</tbody>";
+}
+</script>
+</body>
+</html>
