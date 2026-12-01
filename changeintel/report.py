@@ -22,6 +22,60 @@ def _nice(agent: str) -> str:
     return agent.replace("-", " ")
 
 
+def _kind(path: str) -> str:
+    if "/src/test/" in path:
+        return "tests"
+    if "db/migration" in path or path.endswith(".sql"):
+        return "database"
+    return "code"
+
+
+def ticket_changes(store, tickets: list[str]) -> list[dict]:
+    """What each ticket changed in the product code: its latest run with a pull request, the files it touched
+    (new or changed) and lines added/removed, read from that run's git branch on disk."""
+    import os
+    import subprocess
+    out = []
+    runs = sorted(store.list_runs(1000), key=lambda r: r["created_at"])
+    for t in tickets:
+        with_pr = [store.get_run(r["id"]) for r in runs if r["ticket_id"] == t]
+        with_pr = [r for r in with_pr if (r.get("implementation") or {}).get("pr")]
+        if not with_pr:
+            continue
+        run = with_pr[-1]
+        im = run["implementation"]
+        files: dict[str, dict] = {f: {"path": f, "status": "changed", "added": None, "removed": None}
+                                  for f in (im.get("scope_audit") or {}).get("files", [])}
+        wt, base, commit = im.get("worktree"), im.get("base_commit"), im.get("commit")
+        if wt and base and isinstance(commit, str) and os.path.isdir(wt):
+            def git(*args):
+                return subprocess.run(["git", "-C", wt, *args], capture_output=True, text=True, timeout=30).stdout
+            for line in git("diff", "--numstat", base, commit).splitlines():
+                a, d, path = line.split("\t", 2)
+                f = files.setdefault(path, {"path": path, "status": "changed"})
+                f["added"], f["removed"] = (int(a) if a.isdigit() else 0), (int(d) if d.isdigit() else 0)
+            for line in git("diff", "--name-status", base, commit).splitlines():
+                st, _, path = line.partition("\t")
+                if path in files and st.startswith("A"):
+                    files[path]["status"] = "new"
+        rows = sorted(files.values(), key=lambda f: ({"code": 0, "tests": 1, "database": 2}[_kind(f["path"])], f["path"]))
+        for f in rows:
+            f["kind"] = _kind(f["path"])
+            f["name"] = f["path"].split("/")[-1]
+        last = ((im.get("test_rounds") or [{}])[-1]) or {}
+        k = last.get("counts") or {}
+        desc = ((run.get("ticket") or {}).get("description") or "").strip()
+        why = desc.split(". ")[0].rstrip(".") + "." if desc else ""
+        others = [r["implementation"]["pr"]["number"] for r in with_pr[:-1]]
+        out.append({"ticket": t, "title": run.get("title"), "why": why, "pr": im["pr"]["number"], "pr_url": im["pr"]["url"],
+                    "other_prs": others, "run_no": store.run_number(run["id"]), "files": rows,
+                    "added": sum(f.get("added") or 0 for f in rows), "removed": sum(f.get("removed") or 0 for f in rows),
+                    "tests_passed": (k.get("passed") or 0) + (k.get("fixed") or 0) if last else None,
+                    "new_failures": last.get("blocking") if last else None,
+                    "service": (im.get("slice") or {}).get("module")})
+    return out
+
+
 def collect(store, data_dir: Path, tickets: list[str]) -> dict:
     ins = I.insights(store, data_dir, tickets)
     cols = ins["columns"]
@@ -100,7 +154,7 @@ def collect(store, data_dir: Path, tickets: list[str]) -> dict:
         "generated_at": time.strftime("%-d %B %Y, %H:%M"),
         "tickets": [{"id": t, "title": next((x["title"] for x in ticket_totals if x["ticket"] == t), None)} for t in tickets],
         "setups": setups, "runs": runs, "agent_order": order, "per_agent": per_agent,
-        "ticket_totals": ticket_totals, "repeats": repeats,
+        "ticket_totals": ticket_totals, "repeats": repeats, "changes": ticket_changes(store, tickets),
         "suggestions": [{"title": s["title"], "why": s["why"], "change": s["change"], "status": s["status"]}
                         for s in ins["suggestions"] if s["status"] in ("proposed", "approved")],
         "headline": {

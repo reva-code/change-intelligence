@@ -52,6 +52,23 @@ p{margin:0 0 10px}
 dl.gl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 18px;margin:16px 0 0}
 dl.gl dt{font-weight:600}
 dl.gl dd{margin:0;color:var(--muted)}
+.chg{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,19em),1fr));gap:16px;margin-top:14px}
+.tk{border:1px solid var(--rule);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:10px}
+.tk h3 a{color:inherit}
+.tk .why{font-size:14px;color:var(--muted);margin:0}
+.lines{display:flex;height:12px;border-radius:6px;overflow:hidden;background:var(--grid)}
+.lines i{display:block;height:100%}
+.lkey{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;color:var(--muted)}
+.lkey b{color:var(--ink);font-weight:600}
+.dot{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}
+.files{list-style:none;margin:0;padding:0;display:grid;gap:4px;font-size:14px}
+.files li{display:grid;grid-template-columns:max-content minmax(0,1fr) max-content;gap:8px;align-items:center}
+.files .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.badge{font-size:12px;border-radius:10px;padding:0 7px;border:1px solid var(--rule);color:var(--muted)}
+.badge.new{border-color:var(--good);color:var(--good)}
+.pm{font-variant-numeric:tabular-nums;font-size:13px;white-space:nowrap}
+.pm .a{color:var(--good)}
+.tk .res{font-size:14px;border-top:1px solid var(--rule);padding-top:8px;margin-top:auto}
 .foot{font-size:14px;color:var(--muted);border-top:1px solid var(--rule);padding-top:12px;margin-top:18px}
 .tablewrap{overflow-x:auto}
 table{border-collapse:collapse;width:100%;font-size:14px;margin-top:8px}
@@ -113,6 +130,12 @@ summary{cursor:pointer;color:var(--muted);font-size:14px}
     <div class="multi" id="c10wrap"></div>
     <dl class="cap"><dt>What it shows</dt><dd>How much the cost of the same work varies from one run to the next.</dd><dt>What to notice</dt><dd id="n10"></dd></dl>
   </div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+  <h2>What each ticket changed</h2>
+  <p class="lede">The code change each ticket produced, from its pull request on GitHub (proposed, not merged). Lines added are split into the product's code, its tests and the database.</p>
+  <div class="chg" id="chg"></div>
 </div></section>
 
 <section class="band" style="background:var(--panel)"><div class="wrap">
@@ -270,6 +293,24 @@ document.getElementById("n10").textContent = D.repeats.length
       return `#${rp.ticket}: ${usd(lo)} to ${usd(hi)} (${((hi - lo) / lo * 100).toFixed(0)}% apart)`; }).join("; ")
     + ". So a single run is a rough sample: compare averages over several runs before deciding a change worked."
   : "";
+
+// what each ticket changed
+const KC = {code: css("--cur"), tests: css("--s3"), database: css("--s4")};
+document.getElementById("chg").innerHTML = (D.changes || []).map(c => {
+  const by = k => c.files.filter(f => f.kind === k).reduce((s, f) => s + (f.added || 0), 0);
+  const parts = ["code", "tests", "database"].map(k => [k, by(k)]).filter(([, v]) => v > 0);
+  const tot = parts.reduce((s, [, v]) => s + v, 0) || 1;
+  const nCode = c.files.filter(f => f.kind === "code").length;
+  const note = nCode === 0 ? `<p class="why"><b>Only tests were added:</b> the code already did what the ticket asked, so the change proves it with tests.</p>` : "";
+  return `<div class="tk">
+    <h3>#${esc(c.ticket)} ${esc(c.title || "")}</h3>
+    ${c.why ? `<p class="why">${esc(c.why)}</p>` : ""}${note}
+    <div class="lines" title="${c.added} lines added, ${c.removed} removed">${parts.map(([k, v]) => `<i style="width:${(v / tot * 100).toFixed(1)}%;background:${KC[k]}"></i>`).join("")}</div>
+    <div class="lkey"><span><b>${c.files.length}</b> file${c.files.length === 1 ? "" : "s"}</span><span><b>+${c.added}</b> / −${c.removed} lines</span>${parts.map(([k, v]) => `<span><i class="dot" style="background:${KC[k]}"></i>${k} +${v}</span>`).join("")}</div>
+    <ul class="files">${c.files.map(f => `<li title="${esc(f.path)}"><span class="badge ${f.status === "new" ? "new" : ""}">${f.status}</span><span class="nm">${esc(f.name)}</span><span class="pm">${f.added == null ? "" : `<span class="a">+${f.added}</span> −${f.removed}`}</span></li>`).join("")}</ul>
+    <div class="res">Tests: <b>${c.tests_passed ?? "–"}</b> passed, <b>${c.new_failures ?? "–"}</b> new failures · <a href="${esc(c.pr_url)}">pull request #${c.pr}</a>${c.other_prs.length ? ` <span class="why">(also #${c.other_prs.join(", #")} from another run)</span>` : ""}</div>
+  </div>`;
+}).join("") || '<p class="sub">No ticket has a pull request yet.</p>';
 
 // suggestions + table
 document.getElementById("sugs").innerHTML = D.suggestions.map(s => `<div class="sug"><h3>${esc(s.title)}</h3><p><b>Why:</b> ${esc(s.why)}</p><p style="margin:0"><b>Change:</b> ${esc(s.change)}</p></div>`).join("")
