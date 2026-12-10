@@ -2,7 +2,8 @@
 name: reviewer
 kind: subagent
 description: BMAD adversarial Reviewer for documents. Judges one document against the acceptance contract and the code and records APPROVED or REJECTED with specific issues.
-model: haiku
+model: ci-reviewer          # LiteLLM model name; the real model is chosen in the LiteLLM UI
+fallback_model: haiku       # used when CI_LLM_GATEWAY=off
 tools: [read_artifact, node_details, read_source, facts, search_graph, record_review]
 skills: [review-document]
 max_turns: 10

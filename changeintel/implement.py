@@ -266,9 +266,9 @@ class Implementation:
         im = run.get("implementation") or {}
         if run["state"] not in ("needs_review", "ready_for_pr") or im.get("pr"):
             raise ValueError(f"run is {run['state']}; follow-up work needs a reviewed implementation without a PR")
-        spent = im.get("cost_usd", 0)
-        if spent + REPAIR_BUDGET_USD > IMPL_BUDGET_USD + 1e-9:
-            raise ValueError(f"the Phase 2 budget (${IMPL_BUDGET_USD:.2f}) is used up (spent ${spent:.2f})")
+        why = self._budget_used_up(run, REPAIR_BUDGET_USD)
+        if why:
+            raise ValueError(why)
         instructions = (instructions or "").strip()[:2000]
         if not instructions:
             raise ValueError("instructions are required")
@@ -400,6 +400,12 @@ class Implementation:
                         {"url": pr["url"], "number": pr.get("number")})
             self._done(run, "pull_request", url=pr["url"])
             run["state"] = "pr_created"
+            gw = self._gateway()
+            if gw is not None and run.get("llm_gateway"):   # the run is done: block its LiteLLM key
+                try:
+                    gw.close(run)
+                except Exception as e:  # never fail a published PR over this
+                    self._event(run, "pull_request", "warning", f"Could not block the LiteLLM key: {e}")
             self.store.save_run(run)
         except Exception as e:
             self._fail(run, "pull_request", str(e), state="needs_review")
@@ -426,9 +432,9 @@ class Implementation:
         im = run["implementation"]
         reviews = im.setdefault("code_reviews", [])
         while len(reviews) < A.MAX_REVIEW_ROUNDS:
-            spent = im.get("cost_usd", 0)
-            if spent + 0.15 > IMPL_BUDGET_USD:
-                self._event(run, "implementation", "gate", "Code review skipped: the Phase 2 budget is used up")
+            why = self._budget_used_up(run, 0.15)
+            if why:
+                self._event(run, "implementation", "gate", f"Code review skipped: {why}")
                 break
             rnd = len(reviews) + 1
             self._stage(run, "implementation")
@@ -470,13 +476,57 @@ class Implementation:
                                 stage_for=lambda: "implementation")
         spec = code_review_spec(prompt, server, tools, hooks, pre)
         spec.finished = lambda: bool(got)
+        self._use_gateway(run, spec)
         started = time.time()
         res = (self.agent_runner or SdkRunner()).run(spec)
         from .tracing import record_session
         _, added = record_session(run, res, "implementation", "code-reviewer", spec.model, started)
         verdict = got or {"verdict": "REJECTED", "issues": [{"issue": f"the code review ended without a verdict ({res.subtype})"}]}
-        return {"verdict": verdict, "meta": {"model": spec.model, "cost_usd": added, "num_turns": res.turns,
-                                             "subtype": res.subtype, "session_id": res.session_id}}
+        meta = {"model": spec.model, "cost_usd": added, "num_turns": res.turns, "subtype": res.subtype,
+                "session_id": res.session_id}
+        self._note_budget_refusal(run, res, meta)
+        return {"verdict": verdict, "meta": meta}
+
+    # ── LiteLLM gateway (models and the run's budget live in the LiteLLM UI) ──
+    def _gateway(self):
+        from . import llm_gateway
+        return llm_gateway.get(self.data_dir)
+
+    def _use_gateway(self, run: dict, spec) -> None:
+        gw = self._gateway()
+        if gw is not None:
+            spec.env = gw.session_env(run, spec.model)
+            spec.max_budget_usd = None
+            self.store.save_run(run)
+
+    def _note_budget_refusal(self, run: dict, res, meta: dict, result: dict | None = None) -> None:
+        """LiteLLM refused a call because the run's budget is used up: treat it like the old usage cap (progress is
+        derived from the diff) and say where to raise it."""
+        from . import llm_gateway
+        if self._gateway() is None or not llm_gateway.budget_exceeded(res.text):
+            return
+        meta["subtype"] = "error_max_budget_usd"
+        alias = (run.get("llm_gateway") or {}).get("key_alias", "this run's key")
+        meta["budget"] = f"LiteLLM budget used up; raise it in LiteLLM → Virtual Keys → {alias}"
+        if result is not None:
+            result["summary"] = ""
+            result["notes"] = [meta["budget"]]
+        self._event(run, run.get("stage") or "implementation", "gate", f"LiteLLM refused the call: the run's budget is "
+                    f"used up. Raise it in LiteLLM → Virtual Keys → {alias}.", {"key_alias": alias})
+
+    def _budget_used_up(self, run: dict, need: float) -> str | None:
+        """Why there is no budget left for another agent session (None: there is)."""
+        gw = self._gateway()
+        if gw is not None:
+            b = gw.budget(run)
+            if b and b["remaining"] is not None and b["remaining"] <= 0:
+                return (f"the run's LiteLLM budget (${b['max_budget']:.2f}) is used up (spent ${b['spend']:.2f}); "
+                        f"raise it in LiteLLM → Virtual Keys → {b['key_alias']}")
+            return None
+        spent = (run.get("implementation") or {}).get("cost_usd", 0)
+        if spent + need > IMPL_BUDGET_USD + 1e-9:
+            return f"the Phase 2 budget (${IMPL_BUDGET_USD:.2f}) is used up (spent ${spent:.2f})"
+        return None
 
     # ── step 3: verification ───────────────────────────────────
     def _compile(self, root: Path, module: str) -> tuple[int, str]:
@@ -617,9 +667,9 @@ class Implementation:
     # ── step 4: repair ─────────────────────────────────────────
     def step_repair(self, run: dict, ws: ws_mod.Workspace, verdict: dict, attempt: int, label: str = "Repair") -> bool:
         spent = run["implementation"].get("cost_usd", 0)
-        if spent + REPAIR_BUDGET_USD > IMPL_BUDGET_USD:
-            self._event(run, "repair", "gate", f"No repair attempt {attempt}: the Phase 2 budget (${IMPL_BUDGET_USD:.2f}) "
-                        f"would be exceeded (spent ${spent:.2f})")
+        why = self._budget_used_up(run, REPAIR_BUDGET_USD)
+        if why:
+            self._event(run, "repair", "gate", f"No repair attempt {attempt}: {why}")
             verdict["reason"] += "; repair budget exhausted"
             return False
         self._stage(run, "repair")
@@ -732,6 +782,7 @@ class Implementation:
         spec = implementation_spec("repair" if repair else "implementation",
                                    repair_prompt(json.loads(prompt)) if repair else prompt, server, tools, hooks, pre,
                                    REPAIR_BUDGET_USD if repair else AGENT_BUDGET_USD, resume=resume)
+        self._use_gateway(run, spec)
         started = time.time()
         res = (self.agent_runner or SdkRunner()).run(spec)
         if not repair and res.session_id:
@@ -745,6 +796,7 @@ class Implementation:
                   "notes": [f"agent session ended with {res.subtype}"] if res.subtype != "success" else []}
         if res.subtype != "success":
             meta["subtype"] = "error_max_budget_usd" if "budget" in res.subtype else res.subtype
+        self._note_budget_refusal(run, res, meta, result)
         return {"result": result, "meta": meta}
 
     def audit_diff(self, run: dict, ws: ws_mod.Workspace) -> dict:

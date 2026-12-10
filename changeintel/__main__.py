@@ -1,4 +1,5 @@
-"""CLI: python -m changeintel {serve,index,baseline,create-demo-ticket,impact,export-traces,costs,report}"""
+"""CLI: python -m changeintel {serve,index,baseline,create-demo-ticket,impact,export-traces,costs,report,
+gateway-setup,gateway-status}"""
 from __future__ import annotations
 
 import argparse
@@ -22,7 +23,30 @@ def main(argv=None):
     sub.add_parser("costs", help="print spending per ticket")
     rp = sub.add_parser("report", help="write a standalone HTML cost report (numbers from Langfuse)")
     rp.add_argument("--tickets", default="14,15,16,17,18"); rp.add_argument("--out", default="reports/agent-cost-report.html")
+    gs = sub.add_parser("gateway-setup", help="create the LiteLLM models, per-run budget and team if missing")
+    gs.add_argument("--budget", type=float, default=None, help="per-run budget in USD for a NEW budget (default 2.60)")
+    sub.add_parser("gateway-status", help="show which real model each agent uses and the per-run budget (from LiteLLM)")
     a = p.parse_args(argv)
+
+    if a.cmd in ("gateway-setup", "gateway-status"):
+        from . import llm_gateway
+        from .api import Settings
+        try:
+            gw = llm_gateway.Gateway(Settings().data)
+            if a.cmd == "gateway-setup":
+                done = gw.setup(budget_usd=a.budget or llm_gateway.DEFAULT_BUDGET_USD)
+                print("\n".join(done) if done else "nothing to do: everything exists (edit it in the LiteLLM UI)")
+            llm_gateway.install(gw)
+            from .agentic.agents import agent_config
+            cfg = agent_config()
+            budgets = {b["budget_id"]: b.get("max_budget") for b in (gw._req("GET", "/budget/list") or [])}
+            print(f"\nLiteLLM {gw.url}/ui  team {llm_gateway.TEAM}  per-run budget {llm_gateway.BUDGET_ID} = "
+                  f"${budgets.get(llm_gateway.BUDGET_ID) or 0:.2f}" + ("" if llm_gateway.enabled() else "  (CI_LLM_GATEWAY=off)"))
+            for agent, m in cfg["models"].items():
+                print(f"  {agent:15} {m:18} -> {cfg.get('resolved', {}).get(m, '?')}")
+        except llm_gateway.GatewayError as e:
+            sys.exit(str(e))
+        return
 
     from .api import Context, Settings, create_app
     ctx = Context(Settings())

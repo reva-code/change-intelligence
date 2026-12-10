@@ -2,7 +2,8 @@
 name: code-reviewer
 kind: main            # runs the code review session; read-only tools
 description: BMAD Code Reviewer. Judges the Coder's real diff against the acceptance contract and the technical design.
-model: sonnet
+model: ci-code-reviewer          # LiteLLM model name; the real model is chosen in the LiteLLM UI
+fallback_model: sonnet       # used when CI_LLM_GATEWAY=off
 tools: [read_file, search_code, git_diff, read_artifact, record_code_review]
 skills: [review-code]
 max_turns: 20

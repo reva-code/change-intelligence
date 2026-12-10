@@ -54,6 +54,11 @@ class Context:
         self.pipeline.ci_status_fn = lambda sha: ci_status(self.store, self.repo.slug, sha)
         self.implementation.ci_status_fn = self.pipeline.ci_status_fn
         self.baseline_jobs: dict[str, str] = {}
+        from . import llm_gateway         # models and per-run budgets are decided in the LiteLLM Admin UI
+        try:
+            self.gateway = llm_gateway.get(s.data)
+        except llm_gateway.GatewayError as e:   # reported by /llm-gateway; runs fail with the same message
+            self.gateway, self.gateway_error = None, str(e)
         self._index_lock = threading.Lock()
         self._search: tuple[int, Index] | None = None
 
@@ -324,6 +329,40 @@ def create_app(ctx: Context | None = None) -> FastAPI:
         if not (len(trace_id) == 32 and all(c in "0123456789abcdef" for c in trace_id)):
             raise HTTPException(400, "bad trace id")
         return from_langfuse(langfuse_read.trace, trace_id)
+
+    # LiteLLM gateway: where models and per-run budgets are set (read-only here; changes are made in its UI)
+    @app.get("/llm-gateway", dependencies=[Depends(auth)])
+    def gateway_status():
+        """Is the gateway on, where is its UI, and which real model is behind each agent's LiteLLM model."""
+        from . import llm_gateway
+        from .agentic.agents import agent_config
+        out = {"enabled": llm_gateway.enabled(), "url": llm_gateway.URL, "ui": llm_gateway.URL + "/ui",
+               "team": llm_gateway.TEAM, "budget_id": llm_gateway.BUDGET_ID}
+        if not out["enabled"]:
+            return out
+        if ctx.gateway is None:
+            return {**out, "error": getattr(ctx, "gateway_error", "not configured")}
+        try:
+            cfg = agent_config()
+            budgets = {b["budget_id"]: b.get("max_budget") for b in (ctx.gateway._req("GET", "/budget/list") or [])}
+            return {**out, "agents": cfg["models"], "models": cfg.get("resolved", {}),
+                    "per_run_budget_usd": budgets.get(llm_gateway.BUDGET_ID)}
+        except llm_gateway.GatewayError as e:
+            return {**out, "error": str(e)}
+
+    @app.get("/runs/{rid}/budget", dependencies=[Depends(auth)])
+    def run_budget(rid: str):
+        """The run's LiteLLM key: spent, limit, remaining (null when the run has no key)."""
+        from . import llm_gateway
+        run = ctx.store.get_run(rid)
+        if run is None:
+            raise HTTPException(404, "run not found")
+        if ctx.gateway is None or not run.get("llm_gateway"):
+            return {"run_id": rid, "budget": None}
+        try:
+            return {"run_id": rid, "budget": ctx.gateway.budget(run), "ui": llm_gateway.URL + "/ui"}
+        except llm_gateway.GatewayError as e:
+            raise HTTPException(503, str(e))
 
     @app.get("/insights", dependencies=[Depends(auth)])
     def get_insights(tickets: str = "14,15"):

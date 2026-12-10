@@ -2,7 +2,8 @@
 name: orchestrator
 kind: main            # runs the analysis session; the subagents below work for it
 description: Team lead. Runs the BMAD relay on one work item and hands the result to a human.
-model: haiku
+model: ci-orchestrator          # LiteLLM model name; the real model is chosen in the LiteLLM UI
+fallback_model: haiku       # used when CI_LLM_GATEWAY=off
 tools: [get_ticket, read_artifact, finish_analysis]
 skills: [bmad-workflow]
 max_turns: 40

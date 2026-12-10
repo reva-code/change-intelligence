@@ -95,10 +95,26 @@ def tests_for(store):
 
 
 def _current_model(agent: str) -> str | None:
+    """The model family the agent runs on now (haiku / sonnet / opus). With the LiteLLM gateway on, that is what
+    the agent's LiteLLM model points at in the LiteLLM UI."""
     try:
-        return load_agent(agent).model if (AGENTS_DIR / f"{agent}.md").exists() else None
+        if not (AGENTS_DIR / f"{agent}.md").exists():
+            return None
+        m = load_agent(agent).run_model
+        from . import llm_gateway
+        gw = llm_gateway.get()
+        if gw is not None and m.startswith("ci-"):
+            m = gw.models().get(m, m)
+        return next((f for f in ("haiku", "sonnet", "opus") if f in m), m)
     except Exception:
         return None
+
+
+def _model_change(name: str) -> str:
+    from . import llm_gateway
+    if llm_gateway.enabled():
+        return (f"LiteLLM UI → Models → ci-{name}: point it at Haiku (your rule: only the code reviewer uses Sonnet).")
+    return "fallback_model: haiku in the agent file (your rule: only the code reviewer uses Sonnet)."
 
 
 def suggestions(cmp: dict, data_dir: Path) -> list[dict]:
@@ -142,7 +158,7 @@ def suggestions(cmp: dict, data_dir: Path) -> list[dict]:
                     s = {"title": f"{name}: use Haiku instead of Sonnet",
                          "status": "applied" if now == "haiku" else "proposed",
                          "why": f"Was measured on {measured}; Sonnet costs several times more per token than Haiku.",
-                         "change": "model: haiku in the agent file (your rule: only the code reviewer uses Sonnet).",
+                         "change": _model_change(name),
                          "files": [f"agents/{name}.md"], "effect": f"lower cost for {name}; re-run to check tests"}
             else:
                 fix = FIXES.get((name, reason), "generic")
