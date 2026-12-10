@@ -90,6 +90,32 @@ shared with Agent Factory: `../agent-factory/litellm-proxy/start.sh`). The engin
 - Master key: `LITELLM_MASTER_KEY` in `~/.ax-demo-secrets/litellm.env` (or env). Off: `CI_LLM_GATEWAY=off`.
   LiteLLM Enterprise features (key tags, tag budgets) are not used.
 
+## MCP: ask the engine from Claude Code or an IDE (read-only)
+
+`python -m changeintel mcp` is an MCP server (stdio) over the running engine, so a developer's own Claude Code can
+ask what the graph knows before changing code. It is read-only: it never starts runs, approves, edits code or
+changes models and budgets (those stay in the LiteLLM UI).
+
+| Tool | Answers |
+|---|---|
+| `find_code` | search classes, methods, endpoints, tables, events, tests by name or words |
+| `code_details` | where it is (GitHub link), what it uses and what uses it, test coverage, recent commits |
+| `what_breaks` | impact of a change (`modify`, `behavior`, `signature`, `remove`, `schema`, `add`): ranked components with the path that links each, services, endpoints, tables, events, tests to update / re-run / missing |
+| `tests_covering` | the tests that cover a method or class (direct, via endpoint, indirect, mocked only) |
+| `repo_overview` | services with coverage and baseline tests, service-to-service calls, contract warnings |
+| `list_runs`, `run_summary`, `run_document` | what a ticket's run decided: contract, plan, test plan, risk, open review issues, documents |
+
+Code can be named as a developer would: `ProductService` (the class), `ProductService.pauseProduct`, or
+`pauseProduct` (if it is in two classes, the tool lists both). Add it to Claude Code (all projects):
+
+```bash
+claude mcp add --scope user change-intel --env PYTHONPATH=$PWD --env CI_URL=http://127.0.0.1:8790 \
+  -- $PWD/.venv/bin/python -m changeintel mcp          # CI_SERVICE_TOKEN too, if the engine uses one
+```
+
+The engine must be running (`python -m changeintel serve`). The engine's own agents do not see this server
+(`strict_mcp_config`); they keep their in-process tools.
+
 ## Observability: Langfuse, per ticket
 
 Every run is traced to the self-hosted Langfuse on http://localhost:3100 (shared with Agent Factory, its own

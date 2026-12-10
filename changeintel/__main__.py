@@ -1,5 +1,5 @@
 """CLI: python -m changeintel {serve,index,baseline,create-demo-ticket,impact,export-traces,costs,report,
-gateway-setup,gateway-status}"""
+gateway-setup,gateway-status,mcp}"""
 from __future__ import annotations
 
 import argparse
@@ -26,8 +26,13 @@ def main(argv=None):
     gs = sub.add_parser("gateway-setup", help="create the LiteLLM models, per-run budget and team if missing")
     gs.add_argument("--budget", type=float, default=None, help="per-run budget in USD for a NEW budget (default 2.60)")
     sub.add_parser("gateway-status", help="show which real model each agent uses and the per-run budget (from LiteLLM)")
+    sub.add_parser("mcp", help="read-only MCP server (stdio) over the running engine: code graph, impact, runs")
     a = p.parse_args(argv)
 
+    if a.cmd == "mcp":           # stdout is the MCP channel: nothing else may print
+        from .mcp_server import main as mcp_main
+        mcp_main()
+        return
     if a.cmd in ("gateway-setup", "gateway-status"):
         from . import llm_gateway
         from .api import Settings
