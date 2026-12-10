@@ -187,6 +187,8 @@ class Pipeline:
             next_gate = next((x for x in run["gates"] if x["gate"] == "implementation"), None)
             if next_gate:
                 next_gate["status"] = "ready"   # a human starts implementation explicitly
+        else:
+            self._close_gateway_key(run)
         if post_to_ticket and decision == "approved":
             try:
                 res = self.boards.comment(int(run["ticket_id"]), self.ticket_comment(run))
@@ -198,6 +200,16 @@ class Pipeline:
         return run
 
     # ── internals ──────────────────────────────────────────────
+    def _close_gateway_key(self, run: dict) -> None:
+        """The run is over: block its LiteLLM key (it stays in the UI with its spend)."""
+        from . import llm_gateway
+        gw = llm_gateway.get(Path(self.store.path).parent)
+        if gw is not None and run.get("llm_gateway"):
+            try:
+                gw.close(run)
+            except llm_gateway.GatewayError as e:
+                self._event(run, run.get("stage") or "approval", "warning", f"Could not block the LiteLLM key: {e}")
+
     def _event(self, run, stage, type_, message, data=None):
         return self.store.add_event(run["id"], stage, type_, message, data)
 
@@ -248,11 +260,22 @@ class Pipeline:
         spec = analysis_spec(run, server, tools, hooks, pre, resume=session.get("session_id") if resume_prompt else None,
                              prompt=resume_prompt)
         spec.finished = lambda: bool(run.get("analysis_finished") or run.get("pause_for_answers"))
-        spent = float(session.get("cost_usd") or 0)
-        spec.max_budget_usd = max(0.05, spec.max_budget_usd - spent)
+        from . import llm_gateway
+        gw = llm_gateway.get(Path(self.store.path).parent)
+        if gw is not None:          # LiteLLM decides the models and enforces the run's budget
+            spec.env = gw.session_env(run, spec.model)
+            spec.max_budget_usd = None
+            b = gw.budget(run) or {}
+            budget = (f"LiteLLM key {run['llm_gateway']['key_alias']}, budget "
+                      + (f"${b['max_budget']:.2f}" if b.get("max_budget") is not None else "unlimited"))
+        else:
+            spent = float(session.get("cost_usd") or 0)
+            spec.max_budget_usd = max(0.05, spec.max_budget_usd - spent)
+            budget = f"budget ${spec.max_budget_usd:.2f}"
+        self.store.save_run(run)
         if resume_prompt is None:
             self._event(run, "requirements", "agent", "BMAD team started: orchestrator (" + spec.model + "), "
-                        + ", ".join(f"{k} ({v.model})" for k, v in spec.agents.items()) + f"; budget ${spec.max_budget_usd:.2f}")
+                        + ", ".join(f"{k} ({v.model})" for k, v in spec.agents.items()) + f"; {budget}")
         started = time.time()
         res = self.runner.run(spec)
         from .tracing import phase_cost, record_session
@@ -266,10 +289,21 @@ class Pipeline:
                     f"${added:.2f}", {"meta": {"model": spec.model, "cost_usd": added, "turns": res.turns,
                                                "session_id": res.session_id}})
         from .agentic.runner import usage_limited
+        over = llm_gateway.budget_exceeded(res.text) if gw is not None else None
         limit = usage_limited(res.text)
+        if over and not run.get("analysis_finished"):
+            alias = run["llm_gateway"]["key_alias"]
+            run["state"] = "paused_limit"
+            run["limit_message"] = f"LiteLLM budget for this run is used up. Raise it in LiteLLM → Virtual Keys → {alias}, then Resume."
+            run["limit_kind"] = "budget"
+            self._event(run, run.get("stage") or "requirements", "gate", "Paused: " + run["limit_message"]
+                        + " Everything recorded so far is kept.", {"limit": over, "key_alias": alias})
+            self.store.save_run(run)
+            return
         if limit and not run.get("analysis_finished"):
             run["state"] = "paused_limit"
             run["limit_message"] = limit
+            run["limit_kind"] = "usage"
             self._event(run, run.get("stage") or "requirements", "gate", f"Paused: Claude usage limit reached ({limit}). "
                         "Everything recorded so far is kept; resume when the limit resets.", {"limit": limit})
             self.store.save_run(run)
@@ -334,9 +368,11 @@ class Pipeline:
             raise ValueError(f"run is {run['state']}; only runs paused at the usage limit can be resumed")
         run["state"] = "running"
         run.pop("limit_message", None)
+        kind = run.pop("limit_kind", "usage")
         done = [k for k in ("validation", "requirements", "scope", "plan", "test_plan") if run.get(k)]
         reviewed = [n for n, a in (run.get("artifacts") or {}).items() if a.get("reviews")]
-        self._event(run, run.get("stage") or "requirements", "phase2", f"Resumed by {actor or 'unknown'} after the usage limit")
+        self._event(run, run.get("stage") or "requirements", "phase2", f"Resumed by {actor or 'unknown'} after the "
+                    + ("LiteLLM budget was raised" if kind == "budget" else "usage limit"))
         self.store.save_run(run)
         prompt = ("You were interrupted by a usage limit. Already recorded: " + (", ".join(done) or "nothing")
                   + "; documents already reviewed: " + (", ".join(reviewed) or "none")

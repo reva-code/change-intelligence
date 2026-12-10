@@ -187,3 +187,7 @@ def no_real_claude(monkeypatch, tmp_path_factory):
     def no_sdk(self, spec):
         raise AssertionError("test tried to start a real Claude Agent SDK session")
     monkeypatch.setattr(agent_runner.SdkRunner, "run", no_sdk)
+    # ...and never reach the real LiteLLM proxy: the gateway is off unless a test installs a fake one
+    monkeypatch.setenv("CI_LLM_GATEWAY", "off")
+    from changeintel import llm_gateway
+    monkeypatch.setattr(llm_gateway, "_current", None)

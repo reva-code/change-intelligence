@@ -222,7 +222,10 @@ def _costs(entries: list[dict]) -> dict[str, float]:
     return by_model
 
 
-def load_session(session_id: str, fallback_cost: float = 0.0, directory: Path | None = None) -> Session | None:
+def load_session(session_id: str, fallback_cost: float = 0.0, directory: Path | None = None,
+                 cost_override: float | None = None) -> Session | None:
+    """cost_override: the session's cost from another source (LiteLLM's spend logs), shared over its turns by
+    tokens. Used when the session ran through the LiteLLM gateway, whose model names Claude Code cannot price."""
     d = directory or transcripts_dir()
     path = d / f"{session_id}.jsonl"
     if not path.exists():
@@ -254,13 +257,16 @@ def load_session(session_id: str, fallback_cost: float = 0.0, directory: Path | 
     by_model = _costs(entries)
     exact = bool(by_model)
     turns = list(main.turns())
-    if exact:
+    if cost_override is not None:
+        fallback_cost, exact = cost_override, True
+        by_model = {}
+    if by_model:
         for model, cost in by_model.items():
             mine = [t for t in turns if t.model == model]
             total = sum(weight(t.usage) for t in mine)
             for t in mine:
                 t.cost_usd = cost * weight(t.usage) / total if total else cost / len(mine)
-    elif fallback_cost and turns:
+    elif (fallback_cost or cost_override is not None) and turns:
         total = sum(weight(t.usage) for t in turns) or 1.0
         for t in turns:
             t.cost_usd = fallback_cost * weight(t.usage) / total

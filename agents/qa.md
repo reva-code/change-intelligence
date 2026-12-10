@@ -2,7 +2,8 @@
 name: qa
 kind: subagent
 description: BMAD QA. Writes the test strategy against the acceptance contract, extending existing test classes. Also fixes it after a review rejection.
-model: haiku
+model: ci-qa          # LiteLLM model name; the real model is chosen in the LiteLLM UI
+fallback_model: haiku       # used when CI_LLM_GATEWAY=off
 tools: [test_intelligence, node_details, search_graph, read_artifact, record_test_plan]
 skills: [write-test-strategy]
 max_turns: 12

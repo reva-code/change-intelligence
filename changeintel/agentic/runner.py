@@ -3,7 +3,8 @@
 A session spec describes one agent session (system prompt, task, tools, subagents, skills, hooks, limits).
 `SdkRunner` runs it with ClaudeSDKClient; tests use a scripted runner that calls the same tool handlers.
 Auth: the user's own Claude Code login (no API key) - ANTHROPIC_API_KEY is removed from the environment so
-the bundled CLI uses that login.
+the bundled CLI uses that login. With the LiteLLM gateway on, `spec.env` points the session at LiteLLM (which
+forwards that login) and carries the run's virtual key; LiteLLM then decides the model and enforces the budget.
 """
 from __future__ import annotations
 
@@ -12,6 +13,8 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
+
+from ..llm_gateway import budget_exceeded
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent   # holds skills/ (and the .claude/skills link to it)
 LIMIT_RE = __import__("re").compile(r"hit your .{0,20}limit|usage limit|session limit|rate limit|resets \d", __import__("re").I)
@@ -32,7 +35,7 @@ class SessionSpec:
     tool_names: list[str]                  # allowed ci tools for the main agent
     model: str
     max_turns: int
-    max_budget_usd: float
+    max_budget_usd: float | None           # None: LiteLLM enforces the run's budget instead
     skills: list[str] = field(default_factory=list)
     agents: dict = field(default_factory=dict)   # name -> AgentDefinition
     hooks: dict = field(default_factory=dict)
@@ -41,6 +44,7 @@ class SessionSpec:
     nudge: str | None = None               # sent when the session ends before `finished()` is true
     finished: Callable[[], bool] | None = None
     max_nudges: int = 2
+    env: dict = field(default_factory=dict)  # extra environment for the Claude Code process (LiteLLM gateway)
 
 
 @dataclass
@@ -85,6 +89,7 @@ class SdkRunner:
             max_budget_usd=spec.max_budget_usd,
             permission_mode="default",
             resume=spec.resume,
+            env=dict(spec.env or {}),
         )
 
     async def _run(self, spec: SessionSpec) -> SessionResult:
@@ -107,7 +112,9 @@ class SdkRunner:
                                                         for d in (m.permission_denials or [])])
                 # the agent ended its turn: keep it going until the workflow is really finished (bounded)
                 if (spec.finished is None or spec.finished() or not spec.nudge or nudges >= spec.max_nudges
-                        or result.subtype != "success" or cost >= spec.max_budget_usd or usage_limited(result.text)):
+                        or result.subtype != "success" or not result.ok
+                        or (spec.max_budget_usd is not None and cost >= spec.max_budget_usd)
+                        or usage_limited(result.text) or budget_exceeded(result.text)):
                     break
                 nudges += 1
                 prompt = spec.nudge

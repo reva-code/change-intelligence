@@ -190,11 +190,16 @@ def test_agent_setup_models_skills_and_isolation(indexed, tmp_path):
     agents = analysis_agents()
     assert spec.model == "haiku" and {k: a.model for k, a in agents.items()} == {
         "validator": "haiku", "analyst": "haiku", "architect": "haiku", "qa": "haiku", "reviewer": "haiku"}
-    assert load_agent("coder").model == "haiku" and load_agent("code-reviewer").model == "sonnet"
+    # agent files name LiteLLM models; with the gateway off (tests) the fallback model is used
+    assert load_agent("coder").model == "ci-coder" and load_agent("code-reviewer").model == "ci-code-reviewer"
+    assert load_agent("coder").run_model == "haiku" and load_agent("code-reviewer").run_model == "sonnet"
     # the user's rule: only the code reviewer uses Sonnet; every other agent uses Haiku
     from changeintel.agentic.agents import AGENTS_DIR
-    sonnet = sorted(p.stem for p in AGENTS_DIR.glob("*.md") if p.stem != "README" and load_agent(p.stem).model != "haiku")
+    sonnet = sorted(p.stem for p in AGENTS_DIR.glob("*.md") if p.stem != "README" and load_agent(p.stem).run_model != "haiku")
     assert sonnet == ["code-reviewer"]
+    from changeintel.llm_gateway import DEFAULT_MODELS        # ...and what gateway-setup creates in LiteLLM
+    assert sorted(n for n, m in DEFAULT_MODELS.items() if "haiku" not in m) == ["ci-code-reviewer"]
+    assert set(DEFAULT_MODELS) == {load_agent(p.stem).model for p in AGENTS_DIR.glob("*.md") if p.stem != "README"}
     assert agents["analyst"].prompt.startswith("You are the Analyst")              # instructions come from agents/analyst.md
     assert all(a.background is False for a in agents.values())            # foreground: the orchestrator waits
     assert spec.max_budget_usd <= 1.0

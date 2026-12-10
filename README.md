@@ -55,10 +55,66 @@ Code login (no API key). Each role hands a document to the next; an adversarial 
   tools validate against the code graph and render the documents. Built-in Bash/Read/Edit/Write/Web are off.
 - **Hooks** (`changeintel/agentic/hooks.py`): no code-changing tool before approval or in reviews; the scope guard
   denies out-of-scope edits before they run; every subagent hand-off goes to the timeline.
-- **Limits**: per-session `max_budget_usd` and turn caps; a Claude usage limit pauses the run (`paused_limit`) and
-  "Resume" continues the same session. Early-stopping agents are nudged (≤ 2) to finish the workflow.
+- **Limits**: the run's LiteLLM budget (see below) and turn caps; a Claude usage limit or a used-up LiteLLM budget
+  pauses the run (`paused_limit`) and "Resume" continues the same session. Early-stopping agents are nudged (≤ 2) to finish the workflow.
 - **Deterministic in code**: code graph, retrieval, impact, test intelligence, risk, baselines and failure
   classification, branch/worktree, graph diff and planned-vs-actual, PR and Azure publishing.
+
+## Models and budgets: the LiteLLM Admin UI
+
+Which model each agent uses and how much a run may spend are decided in LiteLLM (http://localhost:4000/ui, the proxy
+shared with Agent Factory: `../agent-factory/litellm-proxy/start.sh`). The engine only reads them.
+
+| You want to | In the LiteLLM UI |
+|---|---|
+| change an agent's model | **Models** → `ci-<agent>` (e.g. `ci-coder`) → point it at another model; the next session uses it |
+| change the budget every new run gets | **Budgets** → `ci-ticket-run` → max budget (default $2.60 = the old $1.00 analysis + $1.60 Phase 2) |
+| give one run more | **Virtual Keys** → `ticket-<n> · <run id>` → max budget, then **Resume** in Backstage |
+| limit models / set a cap for everything | **Teams** → `change-intelligence` |
+| see spending | **Usage** / **Logs** (filter by team or key) |
+
+- Agent files name a LiteLLM model (`model: ci-coder`); `fallback_model` is used only with `CI_LLM_GATEWAY=off`.
+- Every run gets one virtual key (team `change-intelligence`, budget `ci-ticket-run`, ticket and run id in its
+  metadata), used by all its sessions: analysis, coder, code review, repairs, resumes. Its secret is kept in
+  `data/llm_gateway_keys.json` (0600), not in the run. The key is blocked when the run is rejected or its PR is opened.
+- Still the Claude subscription: Claude Code sends its login, LiteLLM forwards it to Anthropic; the virtual key
+  (`x-litellm-api-key`) only decides access and budget. No API key anywhere.
+- Over budget, LiteLLM refuses the call (`422 Budget has been exceeded`): the analysis pauses (`paused_limit`, with
+  where to raise it), Phase 2 stops the agent and derives progress from the diff, like the old caps.
+- Cost per session comes from LiteLLM's spend logs (they carry the Claude session id) and is what Langfuse gets.
+  Claude Code can't price LiteLLM's model names and over-reports (40× on a test call).
+- A model changed in the UI changes the run's setup id (`agent_config` includes what each `ci-*` resolves to), so
+  Insights shows it as a new column.
+- `python -m changeintel gateway-setup` creates the models, budget and team when missing (never changes existing
+  ones); `gateway-status` prints what each agent resolves to. API: `GET /llm-gateway`, `GET /runs/{id}/budget`.
+- Master key: `LITELLM_MASTER_KEY` in `~/.ax-demo-secrets/litellm.env` (or env). Off: `CI_LLM_GATEWAY=off`.
+  LiteLLM Enterprise features (key tags, tag budgets) are not used.
+
+## MCP: ask the engine from Claude Code or an IDE (read-only)
+
+`python -m changeintel mcp` is an MCP server (stdio) over the running engine, so a developer's own Claude Code can
+ask what the graph knows before changing code. It is read-only: it never starts runs, approves, edits code or
+changes models and budgets (those stay in the LiteLLM UI).
+
+| Tool | Answers |
+|---|---|
+| `find_code` | search classes, methods, endpoints, tables, events, tests by name or words |
+| `code_details` | where it is (GitHub link), what it uses and what uses it, test coverage, recent commits |
+| `what_breaks` | impact of a change (`modify`, `behavior`, `signature`, `remove`, `schema`, `add`): ranked components with the path that links each, services, endpoints, tables, events, tests to update / re-run / missing |
+| `tests_covering` | the tests that cover a method or class (direct, via endpoint, indirect, mocked only) |
+| `repo_overview` | services with coverage and baseline tests, service-to-service calls, contract warnings |
+| `list_runs`, `run_summary`, `run_document` | what a ticket's run decided: contract, plan, test plan, risk, open review issues, documents |
+
+Code can be named as a developer would: `ProductService` (the class), `ProductService.pauseProduct`, or
+`pauseProduct` (if it is in two classes, the tool lists both). Add it to Claude Code (all projects):
+
+```bash
+claude mcp add --scope user change-intel --env PYTHONPATH=$PWD --env CI_URL=http://127.0.0.1:8790 \
+  -- $PWD/.venv/bin/python -m changeintel mcp          # CI_SERVICE_TOKEN too, if the engine uses one
+```
+
+The engine must be running (`python -m changeintel serve`). The engine's own agents do not see this server
+(`strict_mcp_config`); they keep their in-process tools.
 
 ## Observability: Langfuse, per ticket
 

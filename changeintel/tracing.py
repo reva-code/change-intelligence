@@ -92,7 +92,10 @@ def record_session(run: dict, res, phase: str, agent: str, model: str, started: 
         sessions.append(entry)
     before = entry["cost_usd"]
     loaded = T.load_session(sid)
-    if loaded is not None and loaded.cost_usd:
+    litellm = _litellm_cost(run, sid)
+    if litellm is not None:                   # ran through the LiteLLM gateway: its spend logs are the cost
+        entry["cost_usd"], entry["cost_source"] = litellm, "litellm"
+    elif loaded is not None and loaded.cost_usd:
         entry["cost_usd"] = round(loaded.cost_usd, 6)
     else:
         entry["cost_usd"] = round((entry["cost_usd"] + reported) if resumed or entry["processes"] else reported, 6)
@@ -101,6 +104,19 @@ def record_session(run: dict, res, phase: str, agent: str, model: str, started: 
     if agent not in entry["agent"].split(" + "):
         entry["agent"] = entry["agent"] + " + " + agent
     return entry["cost_usd"], round(max(0.0, entry["cost_usd"] - before), 6)
+
+
+def _litellm_cost(run: dict, sid: str) -> float | None:
+    """The session's cost from LiteLLM's spend logs (None: the run did not use the gateway, or it is unreachable)."""
+    from . import llm_gateway
+    gw = llm_gateway.get()
+    if gw is None or not run.get("llm_gateway"):
+        return None
+    try:
+        costs = gw.session_costs(run, wait_for=sid)
+    except llm_gateway.GatewayError:
+        return None
+    return costs.get(sid)
 
 
 def phase_cost(run: dict, phase: str) -> float:
@@ -127,6 +143,8 @@ def run_sessions(run: dict, all_runs: list[dict] | None = None, directory: Path 
     out: dict[str, dict] = {}
     for s in run.get("llm_sessions", []):
         out[s["session_id"]] = {"session_id": s["session_id"], "phase": s["phase"], "agent": s["agent"]}
+        if s.get("cost_source") == "litellm":
+            out[s["session_id"]]["litellm_cost"] = s["cost_usd"]
     a = (run.get("agent_session") or {}).get("session_id")
     if a and a not in out:
         out[a] = {"session_id": a, "phase": "analysis", "agent": "orchestrator"}
@@ -290,7 +308,7 @@ def build_run(store, run_id: str, all_runs: list[dict] | None = None, directory:
 
     sessions = []
     for s in run_sessions(run, all_runs, directory):
-        loaded = T.load_session(s["session_id"], directory=directory)
+        loaded = T.load_session(s["session_id"], directory=directory, cost_override=s.get("litellm_cost"))
         if loaded is not None:
             sessions.append((s, loaded))
     with_transcript = {s["session_id"] for s, _ in sessions}
