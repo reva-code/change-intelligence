@@ -1,0 +1,45 @@
+# Grafana dashboards for Change Intelligence. Start with ./start.sh (it also creates the read-only
+# LiteLLM database login); stop with `docker compose -f observability/docker-compose.yml down`.
+# Everything binds to 127.0.0.1. Containers reach services on the Mac through host.docker.internal.
+name: ci-observability
+
+services:
+  grafana:
+    image: grafana/grafana:12.1.1
+    ports: ["127.0.0.1:3001:3000"]
+    env_file: ["${HOME}/.ax-demo-secrets/grafana.env"]
+    environment:
+      GF_PLUGINS_PREINSTALL_SYNC: yesoreyeram-infinity-datasource
+      GF_AUTH_ANONYMOUS_ENABLED: "true"          # local only: anyone on this Mac can view, not edit
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_USERS_DEFAULT_THEME: system
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/ci-pipeline.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      CI_ENGINE_URL: ${CI_ENGINE_URL:-http://host.docker.internal:8790}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on: [prometheus]
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    ports: ["127.0.0.1:9090:9090"]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=30d"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    restart: unless-stopped
+
+  blackbox:
+    image: prom/blackbox-exporter:v0.27.0     # its built-in http_2xx module probes the services
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    restart: unless-stopped
+
+volumes:
+  grafana-data: {}
+  prometheus-data: {}

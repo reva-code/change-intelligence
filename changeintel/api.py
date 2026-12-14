@@ -5,11 +5,12 @@ import asyncio
 import json
 import os
 import threading
+import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 
 from .azure import AzureAuthError, AzureBoards, FixtureBoards
@@ -124,6 +125,57 @@ def create_app(ctx: Context | None = None) -> FastAPI:
     def auth(x_ci_token: str | None = Header(default=None)):
         if ctx.s.token and x_ci_token != ctx.s.token:
             raise HTTPException(401, "bad service token")
+
+    # ── dashboards (Grafana): Prometheus metrics and flat read-only rows ──
+    from . import metrics as metrics_mod, reporting
+    http_metrics = metrics_mod.HttpMetrics()
+    app.state.http_metrics = http_metrics
+
+    @app.middleware("http")
+    async def count_requests(request, call_next):
+        start = time.perf_counter()
+        status = 500
+        try:
+            response = await call_next(request)
+            status = response.status_code
+            return response
+        finally:
+            route = request.scope.get("route")
+            path = getattr(route, "path", None) or "unmatched"
+            if path != "/metrics":
+                http_metrics.observe(request.method, path, status, time.perf_counter() - start)
+
+    @app.get("/metrics", dependencies=[Depends(auth)], response_class=PlainTextResponse)
+    def prometheus_metrics():
+        from . import llm_gateway
+        return PlainTextResponse(metrics_mod.render(http_metrics, ctx.store, ctx.repo.slug, llm_gateway.enabled()),
+                                 media_type="text/plain; version=0.0.4")
+
+    @app.get("/reporting/runs", dependencies=[Depends(auth)])
+    def reporting_runs(implemented: bool | None = None):
+        rows = reporting.run_rows(ctx.store)
+        return rows if implemented is None else [r for r in rows if bool(r.get("implemented")) == implemented]
+
+    @app.get("/reporting/summary", dependencies=[Depends(auth)])
+    def reporting_summary():
+        return reporting.summary(ctx.store)
+
+    @app.get("/reporting/stages", dependencies=[Depends(auth)])
+    def reporting_stages():
+        return reporting.stage_rows(ctx.store)
+
+    @app.get("/reporting/stage-summary", dependencies=[Depends(auth)])
+    def reporting_stage_summary():
+        return reporting.stage_summary(ctx.store)
+
+    @app.get("/reporting/approvals", dependencies=[Depends(auth)])
+    def reporting_approvals():
+        return reporting.approval_rows(ctx.store)
+
+    @app.get("/dashboards", dependencies=[Depends(auth)])
+    def dashboards():
+        """Where the Grafana dashboards are (Backstage links to them)."""
+        return reporting.dashboard_links()
 
     def node_or_404(nid: str):
         g = ctx.store.load_graph()
