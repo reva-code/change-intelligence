@@ -158,6 +158,9 @@ admin password in `~/.ax-demo-secrets/grafana.env`):
   run, a **read-only** LiteLLM login (`grafana_ro`) that can only see cost and timing columns (never prompts,
   responses or key secrets), then `docker compose up` for Grafana, Prometheus and the blackbox exporter.
   Stop: `docker compose -f observability/docker-compose.yml down`.
+  After Colima restarts, run `./start.sh` again: containers that Docker restarts on its own can come back before
+  the Mac's folders are shared, and Grafana then sees an empty dashboards folder (it keeps showing the last
+  dashboards it loaded, but no changes). `start.sh` recreates them with the folders mounted.
 - Grafana runs in Docker and reaches the engine through `host.docker.internal`. It does not open the engine's SQLite
   file; the engine serves flat JSON rows: `GET /reporting/runs[?implemented=true]`, `/reporting/summary`,
   `/reporting/stages`, `/reporting/stage-summary`, `/reporting/approvals` (all read-only, same service token).

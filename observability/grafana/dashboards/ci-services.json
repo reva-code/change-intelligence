@@ -37,7 +37,7 @@
     {
       "type": "stat",
       "title": "Service status",
-      "description": "Checked every 15 s by the blackbox exporter.",
+      "description": "Checked every 15 s by the blackbox exporter. The port is the one each service listens on.",
       "targets": [
         {
           "refId": "A",
@@ -45,8 +45,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (service) (probe_success{job=\"services\"})",
-          "legendFormat": "{{service}}",
+          "expr": "max by (service, port) (label_replace(probe_success{job=\"services\"}, \"port\", \"$1\", \"instance\", \"https?://[^/]+:([0-9]+).*\"))",
+          "legendFormat": "{{service}} :{{port}}",
           "range": false,
           "instant": true
         }
@@ -124,8 +124,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (service) (probe_success{job=\"services\"})",
-          "legendFormat": "{{service}}",
+          "expr": "max by (service, port) (label_replace(probe_success{job=\"services\"}, \"port\", \"$1\", \"instance\", \"https?://[^/]+:([0-9]+).*\"))",
+          "legendFormat": "{{service}} :{{port}}",
           "range": true,
           "instant": false
         }
@@ -180,8 +180,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (service) (probe_duration_seconds{job=\"services\"})",
-          "legendFormat": "{{service}}",
+          "expr": "max by (service, port) (label_replace(probe_duration_seconds{job=\"services\"}, \"port\", \"$1\", \"instance\", \"https?://[^/]+:([0-9]+).*\"))",
+          "legendFormat": "{{service}} :{{port}}",
           "range": true,
           "instant": false
         }
