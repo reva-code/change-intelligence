@@ -166,6 +166,12 @@ admin password in `~/.ax-demo-secrets/grafana.env`):
 - Dashboards are generated: edit `observability/build_dashboards.py`, then run it (a test fails if the JSON is
   stale). Backstage links to them from the page header, the Spending tab and each run's budget panel
   (`GET /dashboards`; set `CI_GRAFANA_URL` if Grafana is not on :3001).
+- `localhost` in Safari, and the Backstage UI probe: macOS sends `localhost` to IPv6 (::1) first, while LiteLLM, the
+  engine and the Docker-published ports listen on IPv4 only, and the Backstage dev server on IPv6 only.
+  `observability/localhost_relay.py` relays the missing family on loopback (::1 -> 127.0.0.1 for :4000 :8790 :3001
+  :3100 :9090; 127.0.0.1 -> ::1 for :3000). Run it at login with `observability/install_localhost_relay.sh`
+  (`--uninstall` removes it), or just `python3 observability/localhost_relay.py`. The probe of the Backstage UI uses
+  the blackbox module `http_2xx_localhost` (sends `Host: localhost:3000`; the dev server refuses other hosts).
 
 ## Insights: what is consistently expensive, and what to change
 

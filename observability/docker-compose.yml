@@ -36,7 +36,10 @@ services:
     restart: unless-stopped
 
   blackbox:
-    image: prom/blackbox-exporter:v0.27.0     # its built-in http_2xx module probes the services
+    image: prom/blackbox-exporter:v0.27.0     # probe modules: blackbox/blackbox.yml
+    command: ["--config.file=/etc/blackbox_exporter/config.yml"]
+    volumes:
+      - ./blackbox/blackbox.yml:/etc/blackbox_exporter/config.yml:ro
     extra_hosts: ["host.docker.internal:host-gateway"]
     restart: unless-stopped
 
