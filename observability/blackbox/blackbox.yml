@@ -1,0 +1,14 @@
+# Probe modules for the "services" job in prometheus/prometheus.yml.
+modules:
+  # Any 2xx is up.
+  http_2xx:
+    prober: http
+    timeout: 5s
+  # Same, but say "localhost": dev servers that check the Host header (the Backstage UI's webpack dev server
+  # answers 403 to "host.docker.internal") then answer as they do in a browser.
+  http_2xx_localhost:
+    prober: http
+    timeout: 5s
+    http:
+      headers:
+        Host: localhost:3000

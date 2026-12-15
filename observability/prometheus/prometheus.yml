@@ -22,7 +22,8 @@ scrape_configs:
       - targets: ["http://host.docker.internal:7007/.backstage/health/v1/liveness"]
         labels: { service: "Backstage backend" }
       - targets: ["http://host.docker.internal:3000/"]
-        labels: { service: "Backstage frontend" }
+        # the dev server only answers to "localhost"; it listens on ::1, reached through localhost_relay.py
+        labels: { service: "Backstage frontend", __param_module: http_2xx_localhost }
       - targets: ["http://host.docker.internal:3100/api/public/health"]
         labels: { service: "Langfuse" }
     relabel_configs:
