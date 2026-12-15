@@ -6,6 +6,8 @@
   `ci-ticket-run`. The budget's amount is copied onto the key as its own max budget when the key is made: LiteLLM
   enforces only a key's own limit, never one it would inherit through budget_id. So editing the budget in the UI
   changes the limit of runs started afterwards; a running run's limit is raised on its key (Virtual Keys page).
+  Whoever starts a run in Backstage may pick another amount for that run (budget_choices, at most
+  CI_MAX_RUN_BUDGET_USD); it is put on the key the same way.
   LiteLLM refuses calls beyond it, and the run pauses until someone raises that key's limit and clicks Resume.
 - Calls still use the user's Claude subscription: Claude Code sends its login token, LiteLLM forwards it to
   Anthropic; the virtual key travels in `x-litellm-api-key` and only decides budget and access.
@@ -39,6 +41,14 @@ DEFAULT_MODELS = {
     "ci-coder": "anthropic/claude-haiku-5-5", "ci-code-reviewer": "anthropic/claude-sonnet-5-5",
 }
 DEFAULT_BUDGET_USD = 2.60                  # the old analysis ($1.00) + Phase 2 ($1.60) caps, per run
+MAX_RUN_BUDGET_USD = float(os.environ.get("CI_MAX_RUN_BUDGET_USD", "10"))   # the most one run may be given from Backstage
+PRESETS_USD = (1.0, 5.0, 10.0)             # offered next to the budget's own amount
+
+
+def budget_choices(default: float | None) -> list[float]:
+    """The amounts Backstage offers when starting a run: a few presets and the budget's amount, up to the maximum."""
+    amounts = set(PRESETS_USD) | ({round(float(default), 2)} if default else set())
+    return sorted(a for a in amounts if 0 < a <= MAX_RUN_BUDGET_USD)
 
 
 class GatewayError(RuntimeError):
@@ -162,12 +172,13 @@ class Gateway:
             if secret and run.get("llm_gateway"):
                 return secret
             alias = f"ticket-{run.get('ticket_id')} · {run['id']}"
+            limit = float(run["budget_usd"]) if run.get("budget_usd") else self.run_limit()   # chosen when started
             k = self._req("POST", "/key/generate", json={
-                "key_alias": alias, "team_id": self.team_id(), "budget_id": BUDGET_ID, "max_budget": self.run_limit(),
+                "key_alias": alias, "team_id": self.team_id(), "budget_id": BUDGET_ID, "max_budget": limit,
                 "metadata": {"app": "change-intelligence", "ticket": str(run.get("ticket_id")), "run_id": run["id"]}})
             self._save_secret(run["id"], k["key"])
             run["llm_gateway"] = {"key_alias": alias, "token": k.get("token") or k.get("token_id"),
-                                  "budget_id": BUDGET_ID, "team": TEAM, "created_at": time.time()}
+                                  "budget_id": BUDGET_ID, "max_budget": limit, "team": TEAM, "created_at": time.time()}
             return k["key"]
 
     def run_limit(self) -> float:
