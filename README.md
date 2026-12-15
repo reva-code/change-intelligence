@@ -144,7 +144,7 @@ project "Change Intelligence"). Keys: `~/.ax-demo-secrets/langfuse-change-intel.
 
 ## Dashboards: Grafana
 
-Four dashboards in the Grafana folder **Change Intelligence** (http://127.0.0.1:3001; anyone on this Mac can view,
+Five dashboards in the Grafana folder **Change Intelligence** (http://127.0.0.1:3001; anyone on this Mac can view,
 admin password in `~/.ax-demo-secrets/grafana.env`):
 
 | Dashboard | Shows | Data from |
@@ -153,14 +153,23 @@ admin password in `~/.ax-demo-secrets/grafana.env`):
 | Pipeline health | runs by state, time per stage, approval decisions, PRs | engine `/reporting/*` |
 | Code quality & tests | tests before vs after, new failures, regressions, code review rounds, planned vs actual, risk | engine `/reporting/*` |
 | Services | engine, LiteLLM, Backstage, Langfuse up/down and response time; engine API rate, latency, errors | Prometheus |
+| Logs | search every service's logs (pick services, type text or a regex); log lines and errors per service | Loki |
 
 - Start: `observability/start.sh` (needs LiteLLM's database container running). It creates the secrets file on first
   run, a **read-only** LiteLLM login (`grafana_ro`) that can only see cost and timing columns (never prompts,
-  responses or key secrets), then `docker compose up` for Grafana, Prometheus and the blackbox exporter.
+  responses or key secrets), then `docker compose up` for Grafana, Prometheus, the blackbox exporter, Loki and Alloy.
   Stop: `docker compose -f observability/docker-compose.yml down`.
   After Colima restarts, run `./start.sh` again: containers that Docker restarts on its own can come back before
   the Mac's folders are shared, and Grafana then sees an empty dashboards folder (it keeps showing the last
   dashboards it loaded, but no changes). `start.sh` recreates them with the folders mounted.
+- Logs: **Alloy** collects them and **Loki** stores them for 14 days (Explore → Loki for ad-hoc LogQL, e.g.
+  `{service="engine"} |= "Traceback"`). It reads the Docker logs of the langfuse, litellm-proxy and ci-observability
+  containers, and files in `~/Library/Logs/change-intelligence/` (label `service` = file name without `.log`). So start
+  the services on the Mac with their output going there:
+  `python -m changeintel serve >> ~/Library/Logs/change-intelligence/engine.log 2>&1`, likewise `litellm.log`
+  (agent-factory/litellm-proxy/start.sh) and `backstage.log` (`yarn start`); the relay's log is picked up as is.
+  Health checks and `/metrics` scrapes are dropped, and keys, bearer tokens, passwords and database URL passwords
+  are masked as `***` before anything is stored.
 - Grafana runs in Docker and reaches the engine through `host.docker.internal`. It does not open the engine's SQLite
   file; the engine serves flat JSON rows: `GET /reporting/runs[?implemented=true]`, `/reporting/summary`,
   `/reporting/stages`, `/reporting/stage-summary`, `/reporting/approvals` (all read-only, same service token).

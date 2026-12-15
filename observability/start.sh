@@ -4,7 +4,8 @@
 #     the read-only LiteLLM database login. Nothing secret is printed.
 #  2. Creates/updates that login (grafana_ro) in LiteLLM's Postgres. It can read cost/timing columns only:
 #     never prompts, responses or key secrets.
-#  3. docker compose up.
+#  3. docker compose up (Grafana, Prometheus, blackbox exporter, Loki, Alloy), recreating the containers so the
+#     Mac's folders are mounted (after a Colima restart they can come back empty).
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -51,7 +52,12 @@ GRANT SELECT (team_id, team_alias) ON "LiteLLM_TeamTable" TO grafana_ro;
 SQL
 echo "Read-only LiteLLM login grafana_ro is ready"
 
-docker compose --env-file "$SECRETS" up -d
+# Log files Alloy sends to Loki: start services with output going to $LOGS/<service>.log
+LOGS="$HOME/Library/Logs/change-intelligence"
+mkdir -p "$LOGS"
+touch "$HOME/Library/Logs/change-intel-localhost-relay.log"   # bind-mounted as a file: must exist
+
+docker compose --env-file "$SECRETS" up -d --force-recreate
 
 for _ in $(seq 1 60); do
   curl -fs http://127.0.0.1:3001/api/health >/dev/null 2>&1 && break
@@ -59,3 +65,4 @@ for _ in $(seq 1 60); do
 done
 curl -fs http://127.0.0.1:3001/api/health >/dev/null && echo "Grafana: http://127.0.0.1:3001 (folder: Change Intelligence; admin password in $SECRETS)"
 echo "Prometheus: http://127.0.0.1:9090"
+echo "Logs: Grafana dashboard \"Logs\" (Loki); log files in $LOGS"

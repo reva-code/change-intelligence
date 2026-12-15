@@ -4,6 +4,7 @@ Data sources (provisioned in grafana/provisioning/datasources/datasources.yml):
   litellm-db  LiteLLM's Postgres, read-only login (cost and timing columns only)
   ci-engine   the engine's /reporting/* JSON endpoints (Infinity)
   prometheus  engine /metrics and blackbox probes of every service
+  loki        logs of the engine, LiteLLM, Backstage, the relay and the Docker services (collected by Alloy)
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ OUT = Path(__file__).parent / "grafana" / "dashboards"
 PG = {"type": "grafana-postgresql-datasource", "uid": "litellm-db"}
 ENGINE = {"type": "yesoreyeram-infinity-datasource", "uid": "ci-engine"}
 PROM = {"type": "prometheus", "uid": "prometheus"}
+LOKI = {"type": "loki", "uid": "loki"}
 
 
 # ── panel helpers ────────────────────────────────────────────────
@@ -59,6 +61,11 @@ def engine(ref: str, path: str, columns: list[tuple[str, str, str]] | None = Non
 def prom(ref: str, expr: str, legend: str = "", instant: bool = False) -> dict:
     return {"refId": ref, "datasource": PROM, "expr": expr, "legendFormat": legend, "range": not instant,
             "instant": instant}
+
+
+def logql(ref: str, expr: str, legend: str = "") -> dict:
+    return {"refId": ref, "datasource": LOKI, "expr": expr, "legendFormat": legend, "queryType": "range",
+            "editorMode": "code"}
 
 
 def keep_column_order(panel: dict) -> dict:
@@ -496,9 +503,47 @@ def services() -> dict:
                      time_from="now-6h", refresh="30s")
 
 
+# ── 5. Logs (Loki) ───────────────────────────────────────────────
+LOG_LINES = '{service=~"$service"} |~ "(?i)$search"'
+PROBLEMS = '|~ "(?i)(error|exception|traceback|fatal|panic|critical)"'
+
+
+def logs() -> dict:
+    g = Grid()
+    templating = [
+        {"type": "query", "name": "service", "label": "Service", "datasource": LOKI,
+         "query": {"type": 1, "label": "service", "refId": "LokiVariableQueryEditor-VariableQuery"},
+         "definition": "label_values(service)", "refresh": 2, "sort": 1, "multi": True, "includeAll": True,
+         "allValue": ".+", "current": {"text": ["All"], "value": ["$__all"]}},
+        {"type": "textbox", "name": "search", "label": "Search (text or regex)", "query": "",
+         "current": {"text": "", "value": ""}},
+    ]
+    panels = [
+        g.place(timeseries("Log lines, by service",
+                           [logql("A", f"sum by (service) (count_over_time({LOG_LINES} [$__auto]))", "{{service}}")],
+                           bars=True, stacking="normal",
+                           desc="Health checks and /metrics scrapes are not collected."), 12, 8),
+        g.place(timeseries("Errors, by service",
+                           [logql("A", f"sum by (service) (count_over_time({LOG_LINES} {PROBLEMS} [$__auto]))",
+                                  "{{service}}")],
+                           bars=True, stacking="normal",
+                           desc="Lines that mention error, exception, traceback, fatal, panic or critical."), 12, 8),
+        g.place({"type": "logs", "title": "Errors", "targets": [logql("A", f"{LOG_LINES} {PROBLEMS}")],
+                 "options": {"showTime": True, "showLabels": True, "wrapLogMessage": True, "sortOrder": "Descending",
+                             "enableLogDetails": True, "dedupStrategy": "none", "prettifyLogMessage": False}}, 24, 9),
+        g.place({"type": "logs", "title": "All log lines", "targets": [logql("A", LOG_LINES)],
+                 "description": "Keys, tokens and passwords are masked before they are stored. Kept 14 days.",
+                 "options": {"showTime": True, "showLabels": True, "wrapLogMessage": True, "sortOrder": "Descending",
+                             "enableLogDetails": True, "dedupStrategy": "none", "prettifyLogMessage": False}}, 24, 16),
+    ]
+    return dashboard("ci-logs", "Change Intelligence · Logs",
+                     "Search the logs of the engine, LiteLLM, Backstage, the localhost relay and the Docker services.",
+                     panels, templating, time_from="now-6h", refresh="30s")
+
+
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
-    for d in (llm_spend(), pipeline(), quality(), services()):
+    for d in (llm_spend(), pipeline(), quality(), services(), logs()):
         (OUT / f"{d['uid']}.json").write_text(json.dumps(d, indent=2) + "\n")
         print("wrote", OUT / f"{d['uid']}.json")
 

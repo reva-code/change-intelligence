@@ -36,3 +36,12 @@ datasources:
     jsonData:
       timeInterval: 15s
     editable: false
+
+  # Logs of the engine, LiteLLM, Backstage, the relay and the Docker services, collected by Alloy
+  - name: Loki
+    uid: loki
+    type: loki
+    url: http://loki:3100
+    jsonData:
+      maxLines: 1000
+    editable: false

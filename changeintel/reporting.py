@@ -208,6 +208,7 @@ DASHBOARDS = [
     {"uid": "ci-pipeline", "title": "Pipeline health", "about": "Runs by state, time per stage, approvals, PRs"},
     {"uid": "ci-quality", "title": "Code quality & tests", "about": "Test results, reviews, risk, planned vs actual"},
     {"uid": "ci-services", "title": "Services", "about": "Engine, LiteLLM, Backstage and Langfuse up/down; API latency"},
+    {"uid": "ci-logs", "title": "Logs", "about": "Search the logs of every service; errors by service"},
 ]
 
 

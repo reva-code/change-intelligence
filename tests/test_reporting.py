@@ -131,12 +131,12 @@ def test_dashboards_are_generated_from_the_builder_and_only_read():
     spec.loader.exec_module(b)
     granted = re.search(r"GRANT SELECT \((.*?)\)\s+ON \"LiteLLM_SpendLogs\"",
                         (OBSERVABILITY / "start.sh").read_text(), re.S).group(1)
-    for d in (b.llm_spend(), b.pipeline(), b.quality(), b.services()):
+    for d in (b.llm_spend(), b.pipeline(), b.quality(), b.services(), b.logs()):
         on_disk = json.loads((OBSERVABILITY / "grafana" / "dashboards" / f"{d['uid']}.json").read_text())
         assert on_disk == json.loads(json.dumps(d)), f"{d['uid']}.json is stale: run observability/build_dashboards.py"
         for p in d["panels"]:
             for t in p.get("targets", []):
-                assert t["datasource"]["uid"] in {"litellm-db", "ci-engine", "prometheus"}
+                assert t["datasource"]["uid"] in {"litellm-db", "ci-engine", "prometheus", "loki"}
                 sql = t.get("rawSql", "")
                 assert not re.search(r"\b(insert|update|delete|drop|alter|grant)\b", sql, re.I)
                 assert "messages" not in sql and "response" not in sql and "metadata" not in sql

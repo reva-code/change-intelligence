@@ -1,4 +1,4 @@
-# Grafana dashboards for Change Intelligence. Start with ./start.sh (it also creates the read-only
+# Grafana dashboards and log search (Loki) for Change Intelligence. Start with ./start.sh (it also creates the read-only
 # LiteLLM database login); stop with `docker compose -f observability/docker-compose.yml down`.
 # Everything binds to 127.0.0.1. Containers reach services on the Mac through host.docker.internal.
 name: ci-observability
@@ -22,7 +22,7 @@ services:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
       - grafana-data:/var/lib/grafana
-    depends_on: [prometheus]
+    depends_on: [prometheus, loki]
     restart: unless-stopped
 
   prometheus:
@@ -43,6 +43,28 @@ services:
     extra_hosts: ["host.docker.internal:host-gateway"]
     restart: unless-stopped
 
+  loki:
+    image: grafana/loki:3.5.5                 # log store (config: loki/loki.yml, 14 days); not published on the Mac
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki-data:/loki
+    restart: unless-stopped
+
+  alloy:
+    image: grafana/alloy:v1.10.2              # collects logs for Loki (config: alloy/config.alloy)
+    command: ["run", "--disable-reporting", "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.alloy"]
+    volumes:
+      - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - ${HOME}/Library/Logs/change-intelligence:/mac-logs/change-intelligence:ro
+      - ${HOME}/Library/Logs/change-intel-localhost-relay.log:/mac-logs/change-intel-localhost-relay.log:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro   # to read container logs
+      - alloy-data:/var/lib/alloy/data
+    depends_on: [loki]
+    restart: unless-stopped
+
 volumes:
   grafana-data: {}
   prometheus-data: {}
+  loki-data: {}
+  alloy-data: {}
