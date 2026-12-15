@@ -216,3 +216,56 @@ def test_the_key_limit_follows_the_budget_amount_at_the_time_and_is_never_missin
     del fake.budgets["ci-ticket-run"]
     with pytest.raises(llm_gateway.GatewayError, match="budget 'ci-ticket-run' is missing"):
         gw.run_key({"id": "r6", "ticket_id": "1"})                        # never a key without a limit
+
+
+# ── a budget chosen when the run is started (Backstage dropdown) ──────
+def test_a_run_started_with_a_budget_gets_that_limit_on_its_key(gateway):
+    gw, fake = gateway
+    run = {"id": "r7", "ticket_id": "1", "budget_usd": 5.0}
+    assert fake.keys[gw.run_key(run)]["max_budget"] == 5.0 and run["llm_gateway"]["max_budget"] == 5.0
+    plain = {"id": "r8", "ticket_id": "1"}
+    assert fake.keys[gw.run_key(plain)]["max_budget"] == 2.60                # no choice: the budget's amount
+
+
+def test_budget_choices_are_presets_plus_the_default_up_to_the_maximum(monkeypatch):
+    assert llm_gateway.budget_choices(2.6) == [1.0, 2.6, 5.0, 10.0]
+    assert llm_gateway.budget_choices(5.0) == [1.0, 5.0, 10.0]
+    monkeypatch.setattr(llm_gateway, "MAX_RUN_BUDGET_USD", 4.0)
+    assert llm_gateway.budget_choices(2.6) == [1.0, 2.6] and llm_gateway.budget_choices(None) == [1.0]
+
+
+def test_api_takes_a_budget_when_starting_a_run_and_checks_it(gateway, indexed, tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from changeintel.api import Context, Settings, create_app
+    from changeintel.azure import FixtureBoards
+    gw, _ = gateway
+    store, ix, repo, _ = indexed
+    (tmp_path / "items.json").write_text("[]")
+    monkeypatch.setenv("CI_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("CI_REPO_URL", "https://github.com/example/mini-engine")
+    monkeypatch.setenv("CI_SERVICE_TOKEN", "s3cret")
+    ctx = Context(Settings(), boards=FixtureBoards(tmp_path / "items.json"))
+    ctx.store, ctx.indexer, ctx.gateway = store, ix, gw
+    started = []
+    ctx.pipeline.start = lambda tid, fresh=False, budget_usd=None: started.append((tid, budget_usd)) or {"id": "x"}
+    client = TestClient(create_app(ctx))
+    h = {"x-ci-token": "s3cret"}
+    assert client.post("/tickets/7/runs?budget_usd=5", headers=h).status_code == 200
+    assert client.post("/tickets/7/runs", headers=h).status_code == 200
+    assert started == [(7, 5.0), (7, None)]
+    for bad in ("0", "-1", "10.01", "abc"):
+        assert client.post(f"/tickets/7/runs?budget_usd={bad}", headers=h).status_code in (400, 422), bad
+    assert len(started) == 2                                                    # none of those started a run
+    g = client.get("/llm-gateway", headers=h).json()
+    assert g["per_run_budget_usd"] == 2.60 and g["budget_choices"] == [1.0, 2.6, 5.0, 10.0] and g["max_run_budget_usd"] == 10.0
+    ctx.gateway = None                                                          # gateway off: no per-run budget
+    assert client.post("/tickets/7/runs?budget_usd=5", headers=h).status_code == 409
+
+
+def test_pipeline_keeps_the_chosen_budget_on_the_run(indexed, tmp_path):
+    from tests.test_pipeline import make_pipeline
+    store, _, repo, _ = indexed
+    p = make_pipeline(store, repo, tmp_path)
+    p._run = lambda run: None                                                   # only the start, no analysis
+    assert p.start(7, background=False, budget_usd=4.999)["budget_usd"] == 5.0
+    assert "budget_usd" not in p.start(7, background=False)

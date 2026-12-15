@@ -149,7 +149,7 @@ class Pipeline:
         self._threads: dict[str, threading.Thread] = {}
         self.ci_status_fn = None   # sha -> CI status dict (set by the API context; tests leave it off)
 
-    def start(self, ticket_id: int, background: bool = True, fresh: bool = False) -> dict:
+    def start(self, ticket_id: int, background: bool = True, fresh: bool = False, budget_usd: float | None = None) -> dict:
         snap = self.store.latest_snapshot(self.repo_slug)
         run = {"id": uuid.uuid4().hex[:10], "ticket_id": str(ticket_id), "title": None, "state": "running",
                "stage": "ticket", "created_at": time.time(), "engine": "agent",
@@ -158,6 +158,8 @@ class Pipeline:
                "gates": [{"gate": "analysis", "status": "pending"}, {"gate": "implementation", "status": "locked"}]}
         for s in PHASE2_STAGES:
             run["stages"][s]["status"] = "phase2"
+        if budget_usd is not None:
+            run["budget_usd"] = round(float(budget_usd), 2)   # this run's LiteLLM limit (analysis and Phase 2)
         from .agentic.agents import agent_config
         run["agent_config"] = agent_config()     # models + fingerprint of agents/ and skills/, to compare setups
         self.store.save_run(run)

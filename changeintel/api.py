@@ -316,10 +316,18 @@ def create_app(ctx: Context | None = None) -> FastAPI:
             raise HTTPException(404, f"work item {tid} not found")
 
     @app.post("/tickets/{tid}/runs", dependencies=[Depends(auth)])
-    def start_run(tid: int, fresh: bool = False):
+    def start_run(tid: int, fresh: bool = False, budget_usd: float | None = None):
+        """Start an analysis. budget_usd: what this run may spend in LiteLLM (default: the ci-ticket-run budget)."""
+        from . import llm_gateway
         if not ctx.store.latest_snapshot(ctx.repo.slug):
             raise HTTPException(409, "repository not indexed yet")
-        return ctx.pipeline.start(tid, fresh=fresh)
+        if budget_usd is not None:
+            if not llm_gateway.enabled() or ctx.gateway is None:
+                raise HTTPException(409, "a per-run budget needs the LiteLLM gateway (CI_LLM_GATEWAY)")
+            if not 0 < budget_usd <= llm_gateway.MAX_RUN_BUDGET_USD:
+                raise HTTPException(400, f"budget_usd must be more than 0 and at most "
+                                         f"{llm_gateway.MAX_RUN_BUDGET_USD:g} (CI_MAX_RUN_BUDGET_USD)")
+        return ctx.pipeline.start(tid, fresh=fresh, budget_usd=budget_usd)
 
     @app.get("/runs", dependencies=[Depends(auth)])
     def runs(limit: int = 50):
@@ -409,8 +417,10 @@ def create_app(ctx: Context | None = None) -> FastAPI:
         try:
             cfg = agent_config()
             budgets = {b["budget_id"]: b.get("max_budget") for b in (ctx.gateway._req("GET", "/budget/list") or [])}
+            default = budgets.get(llm_gateway.BUDGET_ID)
             return {**out, "agents": cfg["models"], "models": cfg.get("resolved", {}),
-                    "per_run_budget_usd": budgets.get(llm_gateway.BUDGET_ID)}
+                    "per_run_budget_usd": default, "budget_choices": llm_gateway.budget_choices(default),
+                    "max_run_budget_usd": llm_gateway.MAX_RUN_BUDGET_USD}
         except llm_gateway.GatewayError as e:
             return {**out, "error": str(e)}
 
