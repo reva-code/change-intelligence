@@ -1,0 +1,97 @@
+// Grafana Alloy: collects logs and sends them to Loki.
+//  - Log files on the Mac: ~/Library/Logs/change-intelligence/<service>.log (engine, litellm, backstage, ...)
+//    and the localhost relay's log. The label "service" is the file name without .log.
+//  - Docker containers of the langfuse, litellm-proxy and ci-observability Compose projects (not the kind clusters).
+// Health checks and /metrics scrapes are dropped, and anything that looks like a key, token or password is masked
+// before it is stored.
+
+local.file_match "mac" {
+  path_targets = [
+    {"__path__" = "/mac-logs/change-intelligence/*.log"},
+    {"__path__" = "/mac-logs/change-intel-localhost-relay.log"},
+  ]
+  sync_period = "15s"
+}
+
+discovery.relabel "mac" {
+  targets = local.file_match.mac.targets
+  rule {
+    source_labels = ["__path__"]
+    regex         = ".*/(?:change-intel-)?([^/]+)\\.log"
+    target_label  = "service"
+  }
+  rule {
+    target_label = "source"
+    replacement  = "mac"
+  }
+}
+
+loki.source.file "mac" {
+  targets       = discovery.relabel.mac.output
+  forward_to    = [loki.process.clean.receiver]
+  tail_from_end = false
+}
+
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "containers" {
+  targets = discovery.docker.containers.targets
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    regex         = "langfuse|litellm-proxy|ci-observability"
+    action        = "keep"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/?(.*?)(-[0-9]+)?"
+    target_label  = "service"
+  }
+  rule {
+    target_label = "source"
+    replacement  = "docker"
+  }
+}
+
+loki.source.docker "containers" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.containers.output
+  forward_to = [loki.process.clean.receiver]
+}
+
+loki.process "clean" {
+  // on first start Docker hands over each container's whole history; Loki refuses lines older than 7 days
+  stage.drop {
+    older_than          = "167h"
+    drop_counter_reason = "too_old"
+  }
+  // health checks and metric scrapes: every 15 s from Prometheus, not worth keeping
+  stage.drop {
+    expression = "\"(GET|HEAD) /(health|metrics|health/liveliness|\\.backstage/health/v1/liveness|api/public/health|ready)[ ?\"]"
+  }
+  // mask secrets (the captured part is replaced)
+  stage.replace {
+    expression = "\\b(?:sk|pk)-(?:lf-)?([A-Za-z0-9_\\-]{6,})"
+    replace    = "***"
+  }
+  stage.replace {
+    expression = "(?i)bearer\\s+([A-Za-z0-9._\\-~+/=]{8,})"
+    replace    = "***"
+  }
+  stage.replace {
+    expression = "(?i)(?:password|passwd|secret|token|api[_-]?key|master[_-]?key)[\"']?\\s*[:=]\\s*[\"']?([^\\s\"',&;]{4,})"
+    replace    = "***"
+  }
+  stage.replace {
+    expression = "://[^:/@\\s]+:([^@\\s]+)@"
+    replace    = "***"
+  }
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
