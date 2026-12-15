@@ -142,6 +142,31 @@ project "Change Intelligence"). Keys: `~/.ax-demo-secrets/langfuse-change-intel.
   (the same, for that run). API: `GET /langfuse/overview`, `GET /langfuse/sessions/{ticket}[?run_id=]`,
   `GET /langfuse/traces/{id}`; `POST /observability/export`. CLI (engine's own figures): `python -m changeintel costs`.
 
+## Dashboards: Grafana
+
+Four dashboards in the Grafana folder **Change Intelligence** (http://127.0.0.1:3001; anyone on this Mac can view,
+admin password in `~/.ax-demo-secrets/grafana.env`):
+
+| Dashboard | Shows | Data from |
+|---|---|---|
+| LLM spend & budgets | spend, calls, tokens, failures per day / agent / real model / run; each run's budget used | LiteLLM's Postgres |
+| Pipeline health | runs by state, time per stage, approval decisions, PRs | engine `/reporting/*` |
+| Code quality & tests | tests before vs after, new failures, regressions, code review rounds, planned vs actual, risk | engine `/reporting/*` |
+| Services | engine, LiteLLM, Backstage, Langfuse up/down and response time; engine API rate, latency, errors | Prometheus |
+
+- Start: `observability/start.sh` (needs LiteLLM's database container running). It creates the secrets file on first
+  run, a **read-only** LiteLLM login (`grafana_ro`) that can only see cost and timing columns (never prompts,
+  responses or key secrets), then `docker compose up` for Grafana, Prometheus and the blackbox exporter.
+  Stop: `docker compose -f observability/docker-compose.yml down`.
+- Grafana runs in Docker and reaches the engine through `host.docker.internal`. It does not open the engine's SQLite
+  file; the engine serves flat JSON rows: `GET /reporting/runs[?implemented=true]`, `/reporting/summary`,
+  `/reporting/stages`, `/reporting/stage-summary`, `/reporting/approvals` (all read-only, same service token).
+- `GET /metrics` is the engine's Prometheus endpoint: API requests and latency by route, runs per state, code index
+  age. Prometheus also probes every service's health URL through the blackbox exporter.
+- Dashboards are generated: edit `observability/build_dashboards.py`, then run it (a test fails if the JSON is
+  stale). Backstage links to them from the page header, the Spending tab and each run's budget panel
+  (`GET /dashboards`; set `CI_GRAFANA_URL` if Grafana is not on :3001).
+
 ## Insights: what is consistently expensive, and what to change
 
 Backstage → **Insights** compares tickets (default #14 vs #15) agent by agent with Langfuse's numbers (cost, calls,

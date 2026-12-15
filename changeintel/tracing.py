@@ -589,7 +589,7 @@ def _attr(k: str, v) -> dict:
 
 
 def to_otel(o: Obs) -> dict:
-    a = [_attr("langfuse.observation.type", o["type"]), _attr("langfuse.environment", ENVIRONMENT),
+    a = [_attr("langfuse.observation.type", o["type"]), _attr("langfuse.environment", o.get("environment") or ENVIRONMENT),
          _attr("langfuse.session.id", o["session"])]
     if o.get("user"):
         a.append(_attr("langfuse.user.id", o["user"]))

@@ -1,0 +1,38 @@
+apiVersion: 1
+
+datasources:
+  # LiteLLM's database, through a read-only login that can see cost and timing columns only
+  # (not prompts or responses). Created by observability/start.sh.
+  - name: LiteLLM
+    uid: litellm-db
+    type: grafana-postgresql-datasource
+    url: host.docker.internal:5433
+    user: grafana_ro
+    jsonData:
+      database: litellm
+      sslmode: disable
+      postgresVersion: 1600
+    secureJsonData:
+      password: $GRAFANA_LITELLM_DB_PASSWORD
+    editable: false
+
+  # The engine's read-only reporting endpoints (/reporting/*), as JSON
+  - name: Change Intelligence engine
+    uid: ci-engine
+    type: yesoreyeram-infinity-datasource
+    url: $CI_ENGINE_URL
+    jsonData:
+      allowedHosts: ["$CI_ENGINE_URL"]
+      httpHeaderName1: x-ci-token
+    secureJsonData:
+      httpHeaderValue1: $CI_SERVICE_TOKEN
+    editable: false
+
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    url: http://prometheus:9090
+    isDefault: true
+    jsonData:
+      timeInterval: 15s
+    editable: false
