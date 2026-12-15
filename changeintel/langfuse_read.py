@@ -110,7 +110,8 @@ def overview() -> dict:
     """All tickets: Langfuse's totals per session and per model."""
     s = _cfg()
     base = _base(s)
-    total = metrics([("totalCost", "sum"), ("totalTokens", "sum"), ("traceId", "uniq")])
+    total = metrics([("totalCost", "sum"), ("totalTokens", "sum"), ("traceId", "uniq")],
+                    filters=[("environment", "=", "change-intelligence", "string")])   # not the MCP tool calls
     by_session = metrics([("totalCost", "sum"), ("totalTokens", "sum"), ("traceId", "uniq")], ["sessionId"])
     by_model = metrics([("totalCost", "sum"), ("totalTokens", "sum")], ["providedModelName"],
                        [("type", "=", "GENERATION", "string")])
@@ -354,3 +355,33 @@ def compare(tickets: list[str], tests_for=None) -> dict:
                       "expensive_model": "runs on Sonnet or Opus",
                       "waste": f"failed or paused sessions cost more than {int(WASTE_SHARE * 100)}% of the ticket"},
             "url": base, "cost_basis": "API-equivalent (runs use the Claude subscription)"}
+
+
+# ── the MCP server's tool calls (environment "change-intelligence-mcp") ──────────
+MCP_ENV = "change-intelligence-mcp"
+
+
+def mcp_usage(recent: int = 15) -> dict:
+    """How developers use the MCP tools: calls, failures and speed per tool, and the latest calls."""
+    s = _cfg()
+    base = _base(s)
+    f = [("environment", "=", MCP_ENV, "string"), ("type", "=", "TOOL", "string")]
+    totals = (metrics([("count", "count"), ("uniqueSessionIds", "uniq"), ("uniqueUserIds", "uniq")], [], f) or [{}])[0]
+    per_tool = metrics([("count", "count"), ("latency", "avg"), ("latency", "p95")], ["name"], f)
+    errors = {r["name"]: r["count_count"] for r in metrics([("count", "count")], ["name"], f + [("level", "=", "ERROR", "string")])}
+    rows = _get("/api/public/v2/observations", {"environment": MCP_ENV, "type": "TOOL", "limit": recent, "page": 1,
+                                                "fields": "core,basic,io"}).get("data", [])
+    return {
+        "url": base, "environment": MCP_ENV,
+        "calls": totals.get("count_count") or 0,
+        "sessions": totals.get("uniq_uniqueSessionIds") or 0,
+        "users": totals.get("uniq_uniqueUserIds") or 0,
+        "errors": sum(errors.values()),
+        "tools": [{"name": r["name"], "calls": r.get("count_count") or 0, "errors": errors.get(r["name"], 0),
+                   "avg_ms": round(r.get("avg_latency") or 0), "p95_ms": round(r.get("p95_latency") or 0)}
+                  for r in per_tool if r.get("name")],
+        "recent": [{"tool": r.get("name"), "at": r.get("startTime"), "user": r.get("userId"), "session": r.get("sessionId"),
+                    "ms": round((r.get("latency") or 0) * 1000), "ok": r.get("level") != "ERROR",
+                    "error": r.get("statusMessage") or None, "input": r.get("input"),
+                    "url": f"{base}/traces/{r['traceId']}" if r.get("traceId") else None} for r in rows],
+    }

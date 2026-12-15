@@ -363,6 +363,18 @@ def create_app(ctx: Context | None = None) -> FastAPI:
         except langfuse_read.LangfuseUnavailable as e:
             raise HTTPException(503, str(e))
 
+    @app.get("/mcp", dependencies=[Depends(auth)])
+    async def mcp_info():
+        """The read-only MCP server for developers' Claude Code: its tools, how to connect, and (from Langfuse) how
+        it is used. Usage is null when Langfuse is off or unreachable; the rest still answers."""
+        from . import mcp_server
+        info = await mcp_server.describe()
+        try:
+            info["usage"], info["usage_error"] = await asyncio.to_thread(langfuse_read.mcp_usage), None
+        except Exception as e:                      # Langfuse off or down: show the tools anyway
+            info["usage"], info["usage_error"] = None, str(e)[:200]
+        return info
+
     @app.get("/langfuse/overview", dependencies=[Depends(auth)])
     def lf_overview():
         """Spending per ticket (Langfuse session) and per model, as Langfuse totals them."""
