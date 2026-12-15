@@ -3,8 +3,10 @@
 - Agents name a LiteLLM model (`ci-coder`, `ci-analyst`, ...). LiteLLM's Models page decides which real model
   that is, so a model change is an edit in the UI.
 - Every run gets one virtual key ("ticket-14 · 3f2a9c1b0e") in the team `change-intelligence`, linked to the budget
-  `ci-ticket-run`. The budget's amount is each key's own limit; LiteLLM refuses calls beyond it, and the run pauses
-  until someone raises that key's limit in the UI and clicks Resume.
+  `ci-ticket-run`. The budget's amount is copied onto the key as its own max budget when the key is made: LiteLLM
+  enforces only a key's own limit, never one it would inherit through budget_id. So editing the budget in the UI
+  changes the limit of runs started afterwards; a running run's limit is raised on its key (Virtual Keys page).
+  LiteLLM refuses calls beyond it, and the run pauses until someone raises that key's limit and clicks Resume.
 - Calls still use the user's Claude subscription: Claude Code sends its login token, LiteLLM forwards it to
   Anthropic; the virtual key travels in `x-litellm-api-key` and only decides budget and access.
 - Cost comes from LiteLLM's spend logs (one row per call, with the Claude session id). Claude Code cannot price
@@ -161,12 +163,22 @@ class Gateway:
                 return secret
             alias = f"ticket-{run.get('ticket_id')} · {run['id']}"
             k = self._req("POST", "/key/generate", json={
-                "key_alias": alias, "team_id": self.team_id(), "budget_id": BUDGET_ID,
+                "key_alias": alias, "team_id": self.team_id(), "budget_id": BUDGET_ID, "max_budget": self.run_limit(),
                 "metadata": {"app": "change-intelligence", "ticket": str(run.get("ticket_id")), "run_id": run["id"]}})
             self._save_secret(run["id"], k["key"])
             run["llm_gateway"] = {"key_alias": alias, "token": k.get("token") or k.get("token_id"),
                                   "budget_id": BUDGET_ID, "team": TEAM, "created_at": time.time()}
             return k["key"]
+
+    def run_limit(self) -> float:
+        """What one run may spend: the amount of the budget `ci-ticket-run`, as set in the UI right now. Refuses to
+        hand out a key without a limit (LiteLLM would let it spend without end)."""
+        rows = self._req("POST", "/budget/info", json={"budgets": [BUDGET_ID]}) or []
+        limit = next((b.get("max_budget") for b in rows if b.get("budget_id") == BUDGET_ID), None)
+        if limit is None:
+            raise GatewayError(f"LiteLLM budget '{BUDGET_ID}' is missing or has no amount; set it on the Budgets page "
+                               "or run: python -m changeintel gateway-setup")
+        return float(limit)
 
     def session_env(self, run: dict, model: str) -> dict[str, str]:
         """Environment for one Claude Code session of this run. Background calls Claude Code makes on its own

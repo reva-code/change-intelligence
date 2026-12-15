@@ -45,7 +45,7 @@ class FakeLiteLLM:
             self.budgets[body["budget_id"]] = body["max_budget"]
             return httpx.Response(200, json=body)
         if path == "/budget/info":
-            return httpx.Response(200, json=[{"budget_id": b, "max_budget": self.budgets[b]} for b in body["budgets"]])
+            return httpx.Response(200, json=[{"budget_id": b, "max_budget": self.budgets[b]} for b in body["budgets"] if b in self.budgets])
         if path == "/team/list":
             return httpx.Response(200, json=self.teams)
         if path == "/team/new":
@@ -57,7 +57,7 @@ class FakeLiteLLM:
             return httpx.Response(200, json={})
         if path == "/key/generate":
             secret = f"sk-run-{len(self.keys) + 1}"
-            self.keys[secret] = {**body, "token": f"hash{len(self.keys) + 1}", "spend": 0.0, "max_budget": None,
+            self.keys[secret] = {**body, "token": f"hash{len(self.keys) + 1}", "spend": 0.0, "max_budget": body.get("max_budget"),
                                  "blocked": False}
             return httpx.Response(200, json={"key": secret, "token": self.keys[secret]["token"],
                                              "key_alias": body["key_alias"]})
@@ -121,6 +121,7 @@ def test_one_key_per_run_with_the_shared_budget_and_the_secret_kept_out_of_the_r
     assert gw.run_key(run) == secret and len(fake.keys) == 1             # reused: Phase 2, repairs, resumes
     key = fake.keys[secret]
     assert key["key_alias"] == "ticket-14 · abc123" and key["budget_id"] == "ci-ticket-run"
+    assert key["max_budget"] == 2.60                                     # the key's own limit: the one LiteLLM enforces
     assert key["team_id"] == "team-1" and key["metadata"]["ticket"] == "14"
     assert env == {"ANTHROPIC_BASE_URL": "http://litellm.test",
                    "ANTHROPIC_CUSTOM_HEADERS": f"x-litellm-api-key: Bearer {secret}",
@@ -206,3 +207,12 @@ def test_unreachable_litellm_gives_a_clear_error(tmp_path):
     gw = llm_gateway.Gateway(tmp_path, url="http://litellm.test", master_key=MASTER, transport=httpx.MockTransport(down))
     with pytest.raises(llm_gateway.GatewayError, match="not reachable.*CI_LLM_GATEWAY=off"):
         gw.run_key({"id": "x", "ticket_id": "1"})
+
+
+def test_the_key_limit_follows_the_budget_amount_at_the_time_and_is_never_missing(gateway):
+    gw, fake = gateway
+    fake.budgets["ci-ticket-run"] = 5.0                                   # raised in the UI: new runs get it
+    assert fake.keys[gw.run_key({"id": "r5", "ticket_id": "1"})]["max_budget"] == 5.0
+    del fake.budgets["ci-ticket-run"]
+    with pytest.raises(llm_gateway.GatewayError, match="budget 'ci-ticket-run' is missing"):
+        gw.run_key({"id": "r6", "ticket_id": "1"})                        # never a key without a limit
