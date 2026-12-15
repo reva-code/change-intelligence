@@ -437,20 +437,28 @@ def quality() -> dict:
 
 
 # ── 4. Services (Prometheus) ────────────────────────────────────
+SERVICE_LEGEND = "{{service}} :{{port}}"
+
+
+def by_service(metric: str) -> str:
+    """A probe metric per service, with the port taken from the probed URL (http://host:PORT/...), so older data
+    gets it too."""
+    return (f'max by (service, port) (label_replace({metric}{{job="services"}}, "port", "$1", "instance", '
+            f'"https?://[^/]+:([0-9]+).*"))')
+
+
 def services() -> dict:
     g = Grid()
     updown = [{"type": "value", "options": {"1": {"text": "Up", "color": GREEN, "index": 0},
                                             "0": {"text": "Down", "color": RED, "index": 1}}}]
     panels = [
-        g.place(stat("Service status", [prom("A", "max by (service) (probe_success{job=\"services\"})", "{{service}}",
-                                             instant=True)],
+        g.place(stat("Service status", [prom("A", by_service("probe_success"), SERVICE_LEGEND, instant=True)],
                      mappings=updown, color_mode="background", text_mode="value_and_name",
                      thresholds=[{"color": RED, "value": None}, {"color": GREEN, "value": 1}],
-                     desc="Checked every 15 s by the blackbox exporter."), 24, 4),
-        g.place(timeseries("Up over time", [prom("A", "max by (service) (probe_success{job=\"services\"})", "{{service}}")],
+                     desc="Checked every 15 s by the blackbox exporter. The port is the one each service listens on."), 24, 4),
+        g.place(timeseries("Up over time", [prom("A", by_service("probe_success"), SERVICE_LEGEND)],
                            desc="1 = up, 0 = down."), 12, 8),
-        g.place(timeseries("Response time", [prom("A", "max by (service) (probe_duration_seconds{job=\"services\"})",
-                                                  "{{service}}")], unit="s"), 12, 8),
+        g.place(timeseries("Response time", [prom("A", by_service("probe_duration_seconds"), SERVICE_LEGEND)], unit="s"), 12, 8),
         g.row("Engine API"),
         g.place(timeseries("Requests per second, by route",
                            [prom("A", "sum by (route) (rate(ci_http_requests_total[5m]))", "{{route}}")],
