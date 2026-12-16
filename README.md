@@ -152,7 +152,7 @@ admin password in `~/.ax-demo-secrets/grafana.env`):
 | LLM spend & budgets | spend, calls, tokens, failures per day / agent / real model / run; each run's budget used | LiteLLM's Postgres |
 | Pipeline health | runs by state, time per stage, approval decisions, PRs | engine `/reporting/*` |
 | Code quality & tests | tests before vs after, new failures, regressions, code review rounds, planned vs actual, risk | engine `/reporting/*` |
-| Services | engine, LiteLLM, Backstage, Langfuse up/down and response time; engine API rate, latency, errors | Prometheus |
+| Services | engine, LiteLLM, Backstage, Langfuse up/down and response time; a table of each service's port and localhost link; engine API rate, latency, errors | Prometheus |
 | Logs | search every service's logs (pick services, type text or a regex); log lines and errors per service | Loki |
 
 - Start: `observability/start.sh` (needs LiteLLM's database container running). It creates the secrets file on first

@@ -454,6 +454,35 @@ def by_service(metric: str) -> str:
             f'"https?://[^/]+:([0-9]+).*"))')
 
 
+def service_table_query(metric: str) -> str:
+    """One row per service: its port, and the address to open it on the Mac (http://localhost:PORT)."""
+    with_port = (f'label_replace({metric}{{job="services"}}, "port", "$1", "instance", "https?://[^/]+:([0-9]+).*")')
+    return f'max by (service, port, url) (label_replace({with_port}, "url", "http://localhost:$1", "port", "(.+)"))'
+
+
+def service_table() -> dict:
+    p = table("Services and ports",
+              [dict(prom("A", service_table_query("probe_success"), instant=True), format="table"),
+               dict(prom("B", service_table_query("probe_duration_seconds"), instant=True), format="table")],
+              desc="Every service the blackbox exporter checks, the port it listens on, and its address on this Mac. "
+                   "Add a service in prometheus/prometheus.yml and it appears here.",
+              transformations=[{"id": "merge", "options": {}},
+                               organize({"service": "Service", "port": "Port", "url": "Open",
+                                         "Value #A": "Status", "Value #B": "Response time"},
+                                        exclude=["Time"],
+                                        order=["service", "port", "url", "Value #A", "Value #B"])],
+              overrides=[
+                  prop("Status", mappings=[{"type": "value", "options": {
+                      "1": {"text": "Up", "color": GREEN, "index": 0},
+                      "0": {"text": "Down", "color": RED, "index": 1}}}],
+                       custom__cellOptions={"type": "color-background", "mode": "basic"}),
+                  prop("Response time", unit="s", decimals=3),
+                  prop("Open", links=[{"title": "Open ${__value.raw}", "url": "${__value.raw}", "targetBlank": True}]),
+              ],
+              sort=("Service", False))
+    return p
+
+
 def services() -> dict:
     g = Grid()
     updown = [{"type": "value", "options": {"1": {"text": "Up", "color": GREEN, "index": 0},
@@ -463,6 +492,7 @@ def services() -> dict:
                      mappings=updown, color_mode="background", text_mode="value_and_name",
                      thresholds=[{"color": RED, "value": None}, {"color": GREEN, "value": 1}],
                      desc="Checked every 15 s by the blackbox exporter. The port is the one each service listens on."), 24, 4),
+        g.place(service_table(), 24, 7),
         g.place(timeseries("Up over time", [prom("A", by_service("probe_success"), SERVICE_LEGEND)],
                            desc="1 = up, 0 = down."), 12, 8),
         g.place(timeseries("Response time", [prom("A", by_service("probe_duration_seconds"), SERVICE_LEGEND)], unit="s"), 12, 8),

@@ -114,6 +114,168 @@
       "id": 1
     },
     {
+      "type": "table",
+      "title": "Services and ports",
+      "description": "Every service the blackbox exporter checks, the port it listens on, and its address on this Mac. Add a service in prometheus/prometheus.yml and it appears here.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (service, port, url) (label_replace(label_replace(probe_success{job=\"services\"}, \"port\", \"$1\", \"instance\", \"https?://[^/]+:([0-9]+).*\"), \"url\", \"http://localhost:$1\", \"port\", \"(.+)\"))",
+          "legendFormat": "",
+          "range": false,
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (service, port, url) (label_replace(label_replace(probe_duration_seconds{job=\"services\"}, \"port\", \"$1\", \"instance\", \"https?://[^/]+:([0-9]+).*\"), \"url\", \"http://localhost:$1\", \"port\", \"(.+)\"))",
+          "legendFormat": "",
+          "range": false,
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "renameByName": {
+              "service": "Service",
+              "port": "Port",
+              "url": "Open",
+              "Value #A": "Status",
+              "Value #B": "Response time"
+            },
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "service": 0,
+              "port": 1,
+              "url": 2,
+              "Value #A": 3,
+              "Value #B": 4
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "align": "auto",
+            "filterable": true,
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Status"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "1": {
+                        "text": "Up",
+                        "color": "green",
+                        "index": 0
+                      },
+                      "0": {
+                        "text": "Down",
+                        "color": "red",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Response time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 3
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Open"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open ${__value.raw}",
+                    "url": "${__value.raw}",
+                    "targetBlank": true
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "sortBy": [
+          {
+            "displayName": "Service",
+            "desc": false
+          }
+        ]
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 7
+      },
+      "id": 2
+    },
+    {
       "type": "timeseries",
       "title": "Up over time",
       "description": "1 = up, 0 = down.",
@@ -163,11 +325,11 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 4,
+        "y": 11,
         "w": 12,
         "h": 8
       },
-      "id": 2
+      "id": 3
     },
     {
       "type": "timeseries",
@@ -219,11 +381,11 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 4,
+        "y": 11,
         "w": 12,
         "h": 8
       },
-      "id": 3
+      "id": 4
     },
     {
       "type": "row",
@@ -232,11 +394,11 @@
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 12,
+        "y": 19,
         "w": 24,
         "h": 1
       },
-      "id": 4
+      "id": 5
     },
     {
       "type": "timeseries",
@@ -290,11 +452,11 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 13,
+        "y": 20,
         "w": 12,
         "h": 9
       },
-      "id": 5
+      "id": 6
     },
     {
       "type": "timeseries",
@@ -346,11 +508,11 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 13,
+        "y": 20,
         "w": 12,
         "h": 9
       },
-      "id": 6
+      "id": 7
     },
     {
       "type": "stat",
@@ -409,11 +571,11 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 22,
+        "y": 29,
         "w": 6,
         "h": 5
       },
-      "id": 7
+      "id": 8
     },
     {
       "type": "stat",
@@ -472,11 +634,11 @@
       },
       "gridPos": {
         "x": 6,
-        "y": 22,
+        "y": 29,
         "w": 6,
         "h": 5
       },
-      "id": 8
+      "id": 9
     },
     {
       "type": "stat",
@@ -534,11 +696,11 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 22,
+        "y": 29,
         "w": 6,
         "h": 5
       },
-      "id": 9
+      "id": 10
     },
     {
       "type": "stat",
@@ -609,11 +771,11 @@
       },
       "gridPos": {
         "x": 18,
-        "y": 22,
+        "y": 29,
         "w": 6,
         "h": 5
       },
-      "id": 10
+      "id": 11
     },
     {
       "type": "bargauge",
@@ -824,11 +986,11 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 27,
+        "y": 34,
         "w": 24,
         "h": 8
       },
-      "id": 11
+      "id": 12
     }
   ]
 }
