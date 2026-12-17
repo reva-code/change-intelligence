@@ -11,6 +11,12 @@ from .store import Graph
 SYSTEM = "subscription-engine"
 
 
+def repo_resource(repo) -> str:
+    """The repository's own Backstage entity. It is defined in the repository's catalog-info.yaml (so anyone who
+    can push there can edit its page), not generated here; every component built from the repository points to it."""
+    return f"resource:default/{_slug(repo.name)}-repo"
+
+
 def _slug(s: str) -> str:
     return re.sub(r"[^a-z0-9-]+", "-", s.lower()).strip("-")
 
@@ -51,8 +57,7 @@ def entities(g: Graph, repo) -> list[dict]:
         spec = {"type": "service" if m.attrs.get("is_service") else "library",
                 "lifecycle": "production" if m.attrs.get("status") == "built" else "deprecated",
                 "owner": f"team-{_slug(m.attrs.get('team') or 'unknown')}", "system": SYSTEM}
-        if deps:
-            spec["dependsOn"] = deps
+        spec["dependsOn"] = [repo_resource(repo), *deps]
         if m.name in api_of:
             spec["providesApis"] = [api_of[m.name]]
         if consumes:

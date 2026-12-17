@@ -1,0 +1,32 @@
+# This repository's page in Backstage. Backstage reads this file from GitHub (main branch), so anyone who can
+# push to this repository, or open a pull request against it, can change the page: description, owner, links, tags.
+# Backstage picks up a merged change within a few minutes.
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata:
+  name: change-intelligence-repo
+  title: change-intelligence (repository)
+  description: >-
+    Source of Change Intelligence: the engine that indexes subscription-engine into a code graph, analyses Azure DevOps
+    tickets with an agent team, implements approved plans and opens pull requests; plus its MCP server and the
+    Grafana/Prometheus/Loki observability stack.
+  annotations:
+    github.com/project-slug: reva-code/change-intelligence
+    backstage.io/source-location: url:https://github.com/reva-code/change-intelligence/tree/main/
+    # This repository is the Change Intelligence engine itself
+    change-intel/role: engine
+  links:
+    - url: https://github.com/reva-code/change-intelligence
+      title: GitHub repository
+      icon: github
+    - url: https://github.com/reva-code/change-intelligence/pulls
+      title: Pull requests
+    - url: http://localhost:3000/change-intel
+      title: Change Intelligence
+    - url: http://localhost:3001/dashboards?tag=change-intelligence
+      title: Grafana dashboards
+  tags: [python, fastapi, code-graph, llm]
+spec:
+  type: repository
+  owner: group:default/platform-team
+  system: system:default/change-intelligence
