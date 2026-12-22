@@ -207,3 +207,10 @@ def test_catalog_entity_endpoint(client):
     assert r.status_code == 200 and r.json()["spec"]["owner"] == "team-apex"
     assert c.get("/catalog/entity", params={"ref": "component:default/nope"}).status_code == 404
     assert c.get("/catalog/entity", params={"ref": "a/b/c"}).status_code == 400
+
+
+def test_a_table_links_to_its_entity_class(tmp_path, indexed):
+    _, svc = ctx_for(tmp_path, indexed)
+    svc.refresh()
+    t = next(d for d in svc.index.docs if d.kind == "table" and d.title == "product")
+    assert t.url == "https://github.com/example/mini-engine/blob/main/inventory/src/main/java/x/inv/Product.java#L2"

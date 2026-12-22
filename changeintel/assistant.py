@@ -68,6 +68,10 @@ Rules:
   [[run:<run id>]]; a catalog entity (catalog_entity gives its ref) is [[catalog:<kind>:<namespace>/<name>]].
   Optionally give a label: [[ref|label]]. Never write URLs or Markdown links yourself; refs become links.
   Cite each source once, where it first supports a statement; do not repeat the same ref on every line.
+- To look closer at a search hit, pass its ref as it is (e.g. "code:method:...") to code_details, what_breaks or
+  tests_covering; do not shorten it.
+- If the code does not do what the question assumes, say so in the first sentence, then show the closest code and
+  what depends on it.
 - Use at most {MAX_TOOL_CALLS} tool calls; start with what the search results already give you.
 - Answer in Markdown, short: a direct answer first, then the supporting detail as a few bullets."""
 
@@ -207,7 +211,7 @@ def resolve(ctx, ref: str) -> dict | None:
     """{ref, title, url, source} for a ref the answer cites, or None if it does not point at anything real."""
     idx = getattr(getattr(ctx, "semantic", None), "index", None)
     d = idx.get(ref) if idx is not None else None
-    if d is not None and d.url:
+    if d is not None:                                    # url None: real, but without a page of its own
         return {"ref": ref, "title": d.title, "url": d.url, "source": d.source}
     kind, _, rest = ref.partition(":")
     if kind == "code":
@@ -228,22 +232,27 @@ def resolve(ctx, ref: str) -> dict | None:
 
 
 def link_citations(ctx, text: str, known_urls: set[str]) -> tuple[str, list[dict]]:
-    """Turn [[ref]] into Markdown links, and any link or URL nobody gave the model into plain text."""
+    """Turn each [[ref]] into a numbered marker linked to its source ("[1]", same number as the source list), and any
+    link or URL nobody gave the model into plain text. A ref with no page of its own (an event, a config value) or one
+    that points at nothing loses its marker; a label given as [[ref|label]] stays as plain text."""
     cites: dict[str, dict] = {}
 
     def cite(m: re.Match) -> str:
         ref, label = m.group(1).strip(), (m.group(2) or "").strip()
         c = cites.get(ref) or resolve(ctx, ref)
-        if c is None:
-            return label or f"`{ref}`"
-        cites[ref] = c
-        return f"[{_md(label or c['title'])}]({c['url']})"
+        if c is None or not c.get("url"):
+            return label
+        if ref not in cites:
+            cites[ref] = {**c, "n": len(cites) + 1}
+        marker = f"[[{cites[ref]['n']}]]({cites[ref]['url']})"
+        return f"{label} {marker}" if label else marker
 
     out = CITE_RE.sub(cite, text)
+    out = re.sub(r"[ \t]+([.,;:])", r"\1", re.sub(r"[ \t]{2,}", " ", out))   # left by dropped markers
     allowed = known_urls | {c["url"] for c in cites.values()}
     out = LINK_RE.sub(lambda m: m.group(0) if m.group(2) in allowed else m.group(1), out)
     out = BARE_URL_RE.sub(lambda m: m.group(0) if m.group(0) in allowed else f"`{m.group(0)}`", out)
-    return out, [{**c, "n": i + 1} for i, c in enumerate(cites.values())]
+    return out, list(cites.values())
 
 
 def _md(s: str) -> str:

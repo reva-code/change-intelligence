@@ -201,12 +201,45 @@ def _call(method: str, path: str, **kw):
     return r.json()
 
 
+ID_PREFIXES = ("method", "class", "endpoint", "table", "event", "config", "external", "module", "package", "file")
+
+
+def _id_candidates(name: str) -> list[str]:
+    """Graph ids `name` may stand for. Agents pass ids as they read them, sometimes without the kind in front
+    ("module/pkg.Class#m(...)", "module:table") or with semantic_search's "code:" in front."""
+    if name.startswith("code:"):
+        name = name[5:]
+    head = name.split(":", 1)[0]
+    if ":" in name and head in ID_PREFIXES:                # a whole id (method:module/pkg.Class#m(...))
+        return [name]
+    if "#" in name and "/" in name:
+        return [f"method:{name}"]
+    if "/" in name and " " not in name:
+        return [f"class:{name}", f"package:{name}"]
+    if ":" in name and " " in name.split(":", 1)[1]:       # module:GET /path
+        return [f"endpoint:{name}"]
+    if ":" in name:                                        # module:table_name, module:config.key
+        return [f"table:{name}", f"config:{name}"]
+    return []
+
+
 def _resolve(name: str) -> str:
     """A graph id, or the node a developer means by a name: "ProductService" (the class), "ProductService.pauseProduct"
     (that method), "pauseProduct" (the method, if only one class has it; otherwise the choices are listed)."""
     name = name.strip()
-    if ":" in name and "/" in name:                       # already an id (method:module/pkg.Class#m(...))
-        return name
+    if name.startswith("code:"):                           # a semantic_search ref
+        name = name[5:]
+    candidates = _id_candidates(name)
+    if len(candidates) == 1 and name.split(":", 1)[0] in ID_PREFIXES:
+        return candidates[0]                               # a whole id: no lookup needed
+    for c in candidates:
+        try:
+            _get("/graph/node", id=c)
+            return c
+        except EngineError:
+            continue
+    if candidates:
+        name = name.split("#")[-1] if "#" in name else name.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
     want = name.split("(")[0].strip().lower()
     hits = _get("/graph/search", q=want.split(".")[-1], limit=300)
     if not hits:
