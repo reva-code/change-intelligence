@@ -1,6 +1,7 @@
 # TechDocs for this repository: Backstage builds these pages and shows them under "View TechDocs" / the Docs tab
 # (annotation backstage.io/techdocs-ref in catalog-info.yaml). The overview is the README itself, pulled in by
-# docs/index.md, so there is only one copy to keep up to date.
+# docs/index.md with techdocs-core's snippets (paths relative to the repository root), so there is only one copy.
+# Backstage removes custom pymdownx.snippets settings for safety, so do not add any.
 site_name: Change Intelligence
 site_description: Code graph, ticket impact analysis, plans, tests and pull requests for subscription-engine
 repo_url: https://github.com/reva-code/change-intelligence
@@ -12,9 +13,3 @@ nav:
 
 plugins:
   - techdocs-core
-
-markdown_extensions:
-  - pymdownx.snippets:
-      # relative to this file, not to wherever mkdocs runs (Backstage runs it from another folder)
-      base_path: [!relative $config_dir]
-      check_paths: true
