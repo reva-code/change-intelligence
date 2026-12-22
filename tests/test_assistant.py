@@ -242,3 +242,54 @@ def test_markers_are_numbered_once_per_source_and_sources_without_a_page_drop_th
     assert text.endswith("[[1]](https://github.com/example/mini-engine/blob/main/inventory/src/main/java/x/inv/ProductService.java#L8) and.")
     assert "event:X" not in text
     assert [c["n"] for c in cites] == [1, 2]
+
+
+# ── history ───────────────────────────────────────────────────────────
+def test_history_keeps_each_persons_own_conversations(tmp_path, indexed, monkeypatch):
+    from changeintel.assistant_history import History
+    h = History(indexed[0])
+    ans = {"answer": "It is in [[1]](u).", "citations": [{"n": 1, "ref": "run:r1", "url": "u", "title": "t", "source": "run"}]}
+    h.add("user:default/ann", "c-1", "Where is pausing?", ans)
+    h.add("user:default/ann", "c-1", "And its tests?", ans)
+    h.add("user:default/bob", "c-1", "Bob's question", ans)                     # same id, another person
+    h.add("user:default/ann", "c-2", "Failed one", {"answer": "", "error": "boom"})   # nothing to come back to
+    h.add("user:default/ann", "../x", "bad id", ans)
+    (c,) = h.list("user:default/ann")
+    assert c["id"] == "c-1" and c["title"] == "Where is pausing?" and c["questions"] == 2
+    full = h.get("user:default/ann", "c-1")
+    assert [t["role"] for t in full["turns"]] == ["user", "assistant"] * 2
+    assert full["turns"][1]["answer"]["citations"][0]["ref"] == "run:r1"          # sources come back too
+    assert h.get("user:default/bob", "c-1")["turns"][0]["content"] == "Bob's question"
+    assert h.get("user:default/bob", "c-2") is None
+    assert h.delete("user:default/bob", "c-1") and h.get("user:default/ann", "c-1") is not None
+
+
+def test_history_forgets_after_its_retention(indexed, monkeypatch):
+    from changeintel import assistant_history as H
+    h = H.History(indexed[0], days=30)
+    h.add("u", "c-old", "old", {"answer": "x"})
+    now = H.time.time()
+    monkeypatch.setattr(H.time, "time", lambda: now + 31 * 86400)
+    assert h.list("u") == [] and h.get("u", "c-old") is None
+
+
+def test_history_endpoints(tmp_path, monkeypatch, indexed, traces):
+    from fastapi.testclient import TestClient
+    from changeintel.api import Context, Settings, create_app
+    from changeintel.azure import FixtureBoards
+    (tmp_path / "items.json").write_text("[]")
+    monkeypatch.setenv("CI_DATA_DIR", str(tmp_path))
+    c = Context(Settings(), boards=FixtureBoards(tmp_path / "items.json"))
+    c.store = indexed[0]
+    c.semantic = S.SemanticService(c, WordEmbedder(), S.Backstage(token=""))
+    install(monkeypatch, ScriptedAgent("hello"))
+    client = TestClient(create_app(c))
+    client.post("/assistant/ask", json={"question": "hi there", "user": "user:default/ann", "conversation": "c-9"})
+    client.post("/assistant/ask", json={"question": "no conversation id", "user": "user:default/ann"})
+    lst = client.get("/assistant/conversations", params={"user": "user:default/ann"}).json()
+    assert [(x["id"], x["title"]) for x in lst] == [("c-9", "hi there")]
+    assert client.get("/assistant/conversations/c-9", params={"user": "user:default/ann"}).json()["turns"][1]["content"] == "hello"
+    assert client.get("/assistant/conversations/c-9", params={"user": "user:default/bob"}).status_code == 404
+    assert client.delete("/assistant/conversations/c-9", params={"user": "user:default/bob"}).status_code == 404
+    assert client.delete("/assistant/conversations/c-9", params={"user": "user:default/ann"}).status_code == 200
+    assert client.get("/assistant/conversations", params={"user": "user:default/ann"}).json() == []

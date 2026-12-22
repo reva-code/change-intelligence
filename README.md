@@ -145,8 +145,14 @@ behalf, and Backstage does not pass a restricted token on.
    page or the TechDocs page. A ref that points at nothing, or a URL no tool returned, becomes plain text.
 
 Each question gets its own LiteLLM key on the model `ci-assistant`, limited by the budget `ci-assistant-question`
-($0.25 by default; change it in the UI). The key is blocked once the answer is written. Nothing is stored:
-follow-up questions send the conversation along. Each question is one Langfuse trace (environment
+($0.25 by default; change it in the UI). The key is blocked once the answer is written. Follow-up questions send
+the conversation along.
+
+**History**: after each answered question, the conversation is saved for the person who asked: the question, and
+the answer with its sources and steps (`assistant_conversations` in the engine's SQLite). Only they can list, reopen
+or delete it, through `GET /assistant/conversations?user=`, `GET` and `DELETE /assistant/conversations/{id}?user=`.
+The Backstage backend passes the signed-in user. Conversations not touched for 30 days are deleted
+(`CI_ASSISTANT_HISTORY_DAYS`). Failed answers are not kept, and reopening a conversation does not call Claude. Each question is one Langfuse trace (environment
 `change-intelligence-assistant`) with its tool calls. The MCP server's own traces join the same session.
 
 ## Observability: Langfuse, per ticket
