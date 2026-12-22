@@ -112,6 +112,10 @@ def code_docs(g: Graph, blob: Callable[[str, int | None], str | None], repo_url:
         if n.file:
             parts.append(f"file {n.file}")
         url = blob(n.file, n.line_start) if n.file else None
+        if n.kind == "table" and not url:              # a table has no file of its own: link its JPA entity class
+            ent = g.nodes.get(f"class:{n.module}/{a.get('entity')}") if a.get("entity") else None
+            if ent is not None and ent.file:
+                url = blob(ent.file, ent.line_start)
         if n.kind == "module" and repo_url:
             url = f"{repo_url}/tree/{branch}/{n.name}"
         out.append(Doc(ref=f"code:{nid}", source="code", kind=n.kind, title=n.name, text=_clip(". ".join(parts)),

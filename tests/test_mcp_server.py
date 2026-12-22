@@ -260,3 +260,22 @@ def test_semantic_search_passes_the_filters_and_keeps_the_cite_ref(engine):
     hits = M.semantic_search("stop pausing too often", sources=["code", "run"], limit=5)
     assert hits == [{"ref": f"code:{SVC_PAUSE}", "source": "code", "kind": "method", "title": "ProductService.pauseProduct",
                      "url": "https://gh/P.java#L10", "score": 0.71, "snippet": "pauses a product", "module": "inv"}]
+
+
+def test_ids_are_accepted_with_a_search_ref_prefix_or_without_their_kind(engine, monkeypatch):
+    seen = []
+    real = engine.__call__
+    def fake(req):
+        if req.url.path == "/graph/node":
+            seen.append(req.url.params["id"])
+            if req.url.params["id"] == "table:inv:product":
+                return httpx.Response(200, json={"node": {"id": "table:inv:product"}})
+            if req.url.params["id"] not in {n["id"] for n in NODES}:
+                return httpx.Response(404, json={"detail": "node not found"})
+        return real(req)
+    monkeypatch.setattr(M, "_transport", httpx.MockTransport(fake))
+    assert M._resolve(f"code:{SVC_PAUSE}") == SVC_PAUSE                    # semantic_search's ref, as it is
+    assert M._resolve(SVC_PAUSE.split(":", 1)[1]) == SVC_PAUSE              # the kind cut off
+    assert M._resolve("inv/x.ProductService") == SVC
+    assert M._resolve("inv:product") == "table:inv:product"
+    assert M._id_candidates("ProductService") == []                         # plain names still go to the name search

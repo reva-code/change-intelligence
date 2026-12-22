@@ -76,10 +76,10 @@ def test_the_question_is_searched_first_and_sources_become_links(ctx, monkeypatc
     assert prompt.startswith("Question: how does product patch status work") and "[[code:" in prompt   # search first
     assert out["search"] and out["search"][0]["ref"].startswith("code:")
     a = out["answer"]
-    assert f"[ProductService.patch" in a and "](https://github.com/example/mini-engine/blob/main/inventory/" in a
-    assert "[the run](/change-intel?run=r1)" in a
-    assert "`run:nope`" in a                                                     # unknown ref: plain text, no link
-    assert "[product-inventory-service](/catalog/default/component/product-inventory-service)" in a
+    assert a.startswith("Status changes go through [[1]](https://github.com/example/mini-engine/blob/main/inventory/")
+    assert "limits pauses the run [[2]](/change-intel?run=r1)." in a          # a label stays, with its marker
+    assert "run:nope" not in a and "See and [[3]](/catalog/default/component/product-inventory-service)." in a
+    assert [c["n"] for c in out["citations"]] == [1, 2, 3]
     assert "[docs](" not in a and "docs and" in a and "`https://evil.example/y`" in a   # nobody gave it those
     assert "[file](https://github.com/example/mini-engine/blob/main/inventory/x.java)" in a   # a tool returned this one
     assert [c["ref"] for c in out["citations"]] == [f"code:{pid}", "run:r1", "catalog:component:default/product-inventory-service"]
@@ -231,3 +231,14 @@ def test_ask_endpoint(tmp_path, monkeypatch, indexed, traces):
     assert r["answer"] == "hello" and r["session"] == "assistant-c9" and r["search"] == []   # index not built: still answers
     assert "semantic index is not built yet" in agent.cfgs[0].prompt
     assert agent.cfgs[0].prompt.count("User: q") == 8                          # bounded history
+
+
+def test_markers_are_numbered_once_per_source_and_sources_without_a_page_drop_theirs(ctx):
+    pid = node_id(ctx, "ProductService.patch")
+    from changeintel.semantic import Doc
+    ctx.semantic.index.by_ref["code:event:X"] = Doc("code:event:X", "code", "event", "X", "x")   # no url
+    text, cites = A.link_citations(ctx, f"A [[code:{pid}]]. B [[run:r1]]. C [[code:{pid}]] and [[code:event:X]].", set())
+    assert text.startswith("A [[1]](") and "B [[2]](/change-intel?run=r1)." in text and "C [[1]](" in text
+    assert text.endswith("[[1]](https://github.com/example/mini-engine/blob/main/inventory/src/main/java/x/inv/ProductService.java#L8) and.")
+    assert "event:X" not in text
+    assert [c["n"] for c in cites] == [1, 2]
