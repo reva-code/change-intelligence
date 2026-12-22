@@ -233,6 +233,25 @@ def create_app(ctx: Context | None = None) -> FastAPI:
     def semantic_refresh():
         return ctx.semantic.refresh()
 
+    @app.get("/catalog/entity", dependencies=[Depends(auth)])
+    def catalog_entity(ref: str):
+        """One Backstage catalog entity, read with the engine's read-only token."""
+        from .semantic import entity_summary, parse_entity_ref
+        import httpx
+        parsed = parse_entity_ref(ref)
+        if parsed is None:
+            raise HTTPException(400, "ref must look like component:default/name")
+        bs = ctx.semantic.backstage
+        if not bs.enabled:
+            raise HTTPException(503, "no Backstage token (CI_BACKSTAGE_TOKEN); start Backstage with scripts/start-backstage.sh")
+        try:
+            e = bs.entity(*parsed)
+        except httpx.HTTPError as err:
+            raise HTTPException(503, f"Backstage is not reachable: {err}") from err
+        if e is None:
+            raise HTTPException(404, f"no catalog entity {parsed[0]}:{parsed[1]}/{parsed[2]}")
+        return entity_summary(e)
+
     @app.post("/assistant/ask", dependencies=[Depends(auth)])
     def assistant_ask(body: AskIn):
         from .assistant import AssistantError, ask

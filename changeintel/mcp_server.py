@@ -57,6 +57,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)   # no per-request log line
 # What each tool is for, in a question a developer would ask (shown in Backstage).
 EXAMPLES = {
     "semantic_search": "How do we stop a customer from pausing too often?",
+    "catalog_entity": "Who owns product-inventory-service and what does it depend on?",
     "find_code": "Where is the code that pauses a product?",
     "code_details": "Show me ProductService: what it calls, who calls it, is it tested?",
     "what_breaks": "What breaks if I change the signature of ProductService.pauseProduct?",
@@ -243,6 +244,15 @@ def semantic_search(query: str, sources: list[Source] | None = None, limit: int 
                 sources=",".join(sources) if sources else None)
     return [{k: h[k] for k in ("ref", "source", "kind", "title", "url", "score", "snippet", "module", "file", "ticket")
              if h.get(k) not in (None, "")} for h in hits]
+
+
+@mcp.tool(annotations=READ_ONLY)
+@traced
+def catalog_entity(ref: str) -> dict:
+    """One Backstage catalog entity: description, owner, system, lifecycle, links, where its code and docs are, and
+    its relations (dependsOn, providesApi, ownedBy, ...). `ref` is kind:namespace/name, e.g.
+    component:default/product-inventory-service, or a `catalog:` ref from semantic_search."""
+    return _get("/catalog/entity", ref=ref)
 
 
 # ── the code ──────────────────────────────────────────────────────────

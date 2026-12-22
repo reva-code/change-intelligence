@@ -84,7 +84,7 @@ def engine(monkeypatch):
 
 def test_every_tool_is_read_only():
     tools = asyncio.run(M.mcp.list_tools())
-    assert {t.name for t in tools} == {"semantic_search", "find_code", "code_details", "what_breaks", "tests_covering", "repo_overview",
+    assert {t.name for t in tools} == {"semantic_search", "catalog_entity", "find_code", "code_details", "what_breaks", "tests_covering", "repo_overview",
                                       "list_runs", "run_summary", "run_document"}
     assert all(t.annotations.readOnlyHint and not t.annotations.destructiveHint for t in tools)
 
@@ -203,7 +203,7 @@ def test_traces_go_to_their_own_langfuse_environment():
 # ── what Backstage shows ──────────────────────────────────────────────
 def test_describe_lists_every_tool_with_inputs_an_example_and_how_to_connect():
     d = asyncio.run(M.describe())
-    assert d["read_only"] and len(d["tools"]) == 9 and all(t["example"] for t in d["tools"])
+    assert d["read_only"] and len(d["tools"]) == 10 and all(t["example"] for t in d["tools"])
     wb = next(t for t in d["tools"] if t["name"] == "what_breaks")
     assert wb["inputs"] == [
         {"name": "nodes", "type": "list of strings", "required": True, "default": None, "options": None},
@@ -251,7 +251,7 @@ def test_api_shows_the_tools_even_when_langfuse_is_down(tmp_path, monkeypatch):
     assert client.get("/mcp").status_code == 401
     monkeypatch.setattr(L, "mcp_usage", lambda: (_ for _ in ()).throw(L.LangfuseUnavailable("Langfuse is not configured")))
     d = client.get("/mcp", headers={"x-ci-token": "s3cret"}).json()
-    assert len(d["tools"]) == 9 and d["usage"] is None and d["usage_error"] == "Langfuse is not configured"
+    assert len(d["tools"]) == 10 and d["usage"] is None and d["usage_error"] == "Langfuse is not configured"
     monkeypatch.setattr(L, "mcp_usage", lambda: {"calls": 7})
     assert client.get("/mcp", headers={"x-ci-token": "s3cret"}).json()["usage"] == {"calls": 7}
 

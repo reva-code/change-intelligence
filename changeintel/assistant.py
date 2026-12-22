@@ -3,11 +3,11 @@
 One question = one short Claude session:
 
   1. semantic search runs first (free, local embeddings) and its best hits go into the prompt;
-  2. the agent may look further with read-only MCP tools, at most MAX_TOOL_CALLS of them:
-       ci         this engine's MCP server (semantic_search, code_details, what_breaks, run_summary, ...), over stdio
-       backstage  Backstage's mcp-actions, limited to get-catalog-entity and query-catalog-entities, over HTTP
-     Anything else (built-in tools, other Backstage actions such as register-entity or the scaffolder) is denied by
-     the PreToolUse hook, on top of the allowlist;
+  2. the agent may look further with this engine's read-only MCP server (stdio): semantic_search, catalog_entity,
+     code_details, what_breaks, run_summary, ..., at most MAX_TOOL_CALLS calls. Anything else (built-in tools, any
+     other MCP server) is denied by the PreToolUse hook, on top of the allowlist. Backstage's own mcp-actions is not
+     used: it needs a token that may be passed on to the catalog, i.e. one that could also register entities, while
+     the engine's token may only read the catalog;
   3. it cites what it used as [[ref]] (refs come from search hits and tool output); refs are turned into links here,
      on the server, so a link always points at something that exists. A ref that cannot be resolved becomes plain
      text, and so does any link or URL the model writes itself that no tool gave it.
@@ -46,9 +46,8 @@ TIMEOUT_S = float(os.environ.get("CI_ASSISTANT_TIMEOUT_S", "150"))
 TRACE_ENV = "change-intelligence-assistant"
 PRE_SEARCH_K = 8
 
-CI_TOOLS = ("semantic_search", "find_code", "code_details", "what_breaks", "tests_covering", "repo_overview",
+CI_TOOLS = ("semantic_search", "catalog_entity", "find_code", "code_details", "what_breaks", "tests_covering", "repo_overview",
             "list_runs", "run_summary", "run_document")
-BACKSTAGE_TOOLS = ("get-catalog-entity", "query-catalog-entities")      # read-only; nothing that registers/changes
 
 CITE_RE = re.compile(r"\[\[([a-z]+:[^\]|]+?)(?:\|([^\]]+))?\]\]")
 LINK_RE = re.compile(r"(?<!!)\[([^\]]+)\]\(([^)\s]+)\)")
@@ -66,7 +65,7 @@ Rules:
   you could not find instead of guessing.
 - Cite sources as [[ref]] right after the statement they support, with refs exactly as given:
   search hits carry a `ref`; code from find_code / code_details / what_breaks is [[code:<id>]]; a run is
-  [[run:<run id>]]; a catalog entity is [[catalog:<kind>:<namespace>/<name>]] with the kind in lower case.
+  [[run:<run id>]]; a catalog entity (catalog_entity gives its ref) is [[catalog:<kind>:<namespace>/<name>]].
   Optionally give a label: [[ref|label]]. Never write URLs or Markdown links yourself; refs become links.
 - Use at most {MAX_TOOL_CALLS} tool calls; start with what the search results already give you.
 - Answer in Markdown, short: a direct answer first, then the supporting detail as a few bullets."""
@@ -126,8 +125,7 @@ class Recorder:
         used = sum(1 for s in self.steps if s["status"] != "denied")
         if name not in self.allowed:
             step.update(status="denied", end=time.time(), error="not an allowed tool (read-only assistant)")
-            return self._deny(f"{name} is not available: this assistant is read-only and uses the ci and "
-                              "backstage catalog tools only")
+            return self._deny(f"{name} is not available: this assistant is read-only and uses the ci tools only")
         if used > self.max_calls:
             step.update(status="denied", end=time.time(), error=f"over the limit of {self.max_calls} tool calls")
             return self._deny(f"the limit of {self.max_calls} tool calls is used up: answer now with what you have")
@@ -193,19 +191,14 @@ def runner() -> AssistantRunner:
 
 
 # ── wiring: MCP servers, budget ───────────────────────────────────────
-def mcp_servers(session: str, user: str, backstage) -> tuple[dict, list[str]]:
+def mcp_servers(session: str, user: str) -> tuple[dict, list[str]]:
     env = {"PYTHONPATH": str(PROJECT_ROOT), "CI_URL": os.environ.get("CI_SELF_URL", "http://127.0.0.1:8790"),
            "CI_MCP_SESSION": session, "CI_MCP_USER": user, "CI_MCP_TRACE_ENV": TRACE_ENV}
     for k in ("CI_SERVICE_TOKEN", "CI_MCP_TRACE", "CI_LANGFUSE", "HOME", "PATH"):
         if os.environ.get(k):
             env[k] = os.environ[k]
     servers = {"ci": {"type": "stdio", "command": sys.executable, "args": ["-m", "changeintel", "mcp"], "env": env}}
-    allowed = [f"mcp__ci__{t}" for t in CI_TOOLS]
-    if backstage is not None and backstage.enabled:
-        servers["backstage"] = {"type": "http", "url": f"{backstage.url}/api/mcp-actions/v1",
-                                "headers": {"Authorization": f"Bearer {backstage.token}"}}
-        allowed += [f"mcp__backstage__{t}" for t in BACKSTAGE_TOOLS]
-    return servers, allowed
+    return servers, [f"mcp__ci__{t}" for t in CI_TOOLS]
 
 
 # ── citations → links ─────────────────────────────────────────────────
@@ -295,7 +288,7 @@ def ask(ctx, question: str, history: list[dict] | None = None, user: str = "unkn
             raise AssistantError(str(e)) from e
         env, model, budget = gw.key_env(secret, MODEL), MODEL, None
 
-    servers, allowed = mcp_servers(session, user, getattr(sem, "backstage", None))
+    servers, allowed = mcp_servers(session, user)
     rec = Recorder(set(allowed))
     cfg = AgentConfig(SYSTEM_PROMPT, build_prompt(question, history or [], hits, note), model, servers, allowed, rec,
                       max_budget_usd=budget, env=env)

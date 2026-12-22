@@ -15,6 +15,7 @@ embeds what changed. The catalog and TechDocs are read from Backstage with a sta
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import threading
@@ -145,13 +146,21 @@ def _flatten(v, depth: int = 0) -> str:
     return str(v)
 
 
-class Backstage:
-    """Reads the catalog and TechDocs from the Backstage backend with a static (external access) token."""
+TECHDOCS_DIR = "~/Desktop/ax-backstage/node_modules/@backstage/plugin-techdocs-backend/static/docs"
 
-    def __init__(self, url: str | None = None, token: str | None = None, transport: httpx.BaseTransport | None = None):
+
+class Backstage:
+    """Reads the catalog from the Backstage backend with a static token that may only read the catalog, and the
+    TechDocs search indexes from the folder Backstage's local TechDocs publisher writes them to (CI_TECHDOCS_DIR).
+    Backstage does not let a restricted token be passed on, and the TechDocs API asks the catalog on the caller's
+    behalf, so reading the files is what keeps the token read-only."""
+
+    def __init__(self, url: str | None = None, token: str | None = None, transport: httpx.BaseTransport | None = None,
+                 techdocs_dir: str | Path | None = None):
         self.url = (url or os.environ.get("CI_BACKSTAGE_URL", "http://127.0.0.1:7007")).rstrip("/")
         self.token = token if token is not None else backstage_token()
         self.transport = transport
+        self.techdocs_dir = Path(techdocs_dir or os.environ.get("CI_TECHDOCS_DIR") or TECHDOCS_DIR).expanduser()
 
     @property
     def enabled(self) -> bool:
@@ -176,10 +185,20 @@ class Backstage:
                 return items
 
     def techdocs_index(self, ns: str, kind: str, name: str) -> list[dict]:
+        f = self.techdocs_dir / ns.lower() / kind.lower() / name.lower() / "search" / "search_index.json"
         try:
-            return self._get(f"/api/techdocs/static/docs/{ns}/{kind}/{name}/search/search_index.json").get("docs", [])
-        except httpx.HTTPError:
-            return []                       # not built yet: TechDocs builds a page the first time someone opens it
+            return json.loads(f.read_text()).get("docs", [])
+        except (OSError, ValueError):
+            return []                       # not built yet: TechDocs builds a site the first time someone opens it
+
+    def entity(self, kind: str, ns: str, name: str) -> dict | None:
+        """One catalog entity, or None if there is no such entity."""
+        try:
+            return self._get(f"/api/catalog/entities/by-name/{kind}/{ns}/{name}")
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 404:
+                return None
+            raise
 
 
 def backstage_token() -> str | None:
@@ -194,6 +213,31 @@ def backstage_token() -> str | None:
     except OSError:
         pass
     return None
+
+
+ENTITY_REF_RE = __import__("re").compile(r"(?:catalog:)?(?:([A-Za-z]+):)?(?:([a-z0-9._-]+)/)?([A-Za-z0-9._-]{1,100})")
+KEEP_ANNOTATIONS = ("github.com/project-slug", "backstage.io/source-location", "backstage.io/techdocs-ref",
+                    "backstage.io/techdocs-entity", "change-intel/module", "change-intel/role")
+
+
+def parse_entity_ref(ref: str) -> tuple[str, str, str] | None:
+    """'component:default/x', 'catalog:component:default/x', 'api:x' or 'x' (a component) -> (kind, namespace, name)."""
+    m = ENTITY_REF_RE.fullmatch(ref.strip())
+    if not m:
+        return None
+    return (m.group(1) or "component").lower(), m.group(2) or "default", m.group(3)
+
+
+def entity_summary(e: dict) -> dict:
+    """What the assistant needs from an entity: no managed-by noise, only the annotations that say where things are."""
+    kind, ns, name = entity_ref(e)
+    m = e.get("metadata", {})
+    ann = {k: v for k, v in (m.get("annotations") or {}).items() if k in KEEP_ANNOTATIONS}
+    return {"ref": f"catalog:{kind}:{ns}/{name}", "url": f"/catalog/{ns}/{kind}/{name}", "kind": kind, "name": name,
+            "title": m.get("title"), "description": m.get("description"), "tags": m.get("tags") or [],
+            "links": [{"title": l.get("title"), "url": l.get("url")} for l in m.get("links") or []],
+            "annotations": ann, "spec": e.get("spec") or {},
+            "relations": [{"type": r.get("type"), "target": r.get("targetRef")} for r in e.get("relations") or []][:60]}
 
 
 def entity_ref(e: dict) -> tuple[str, str, str]:

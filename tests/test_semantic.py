@@ -43,16 +43,25 @@ TECHDOCS = {"docs": [{"location": "runbook/#restart", "title": "Restarting the i
                      {"location": "", "title": "x", "text": "short"}]}
 
 
-def fake_backstage(seen: list | None = None) -> S.Backstage:
+def fake_backstage(seen: list | None = None, techdocs_dir=None) -> S.Backstage:
     def handler(req: httpx.Request):
         if seen is not None:
             seen.append((req.url.path, req.headers.get("authorization")))
         if req.url.path == "/api/catalog/entities/by-query":
             return httpx.Response(200, json={"items": ENTITIES, "pageInfo": {}})
-        if req.url.path.endswith("/search/search_index.json"):
-            return httpx.Response(200, json=TECHDOCS)
+        if req.url.path == "/api/catalog/entities/by-name/component/default/product-inventory-service":
+            return httpx.Response(200, json=ENTITIES[0])
         return httpx.Response(404)
-    return S.Backstage("http://backstage.test", "static-token", transport=httpx.MockTransport(handler))
+    return S.Backstage("http://backstage.test", "static-token", transport=httpx.MockTransport(handler),
+                       techdocs_dir=techdocs_dir or "/nonexistent")
+
+
+def write_techdocs(root):
+    import json
+    d = root / "default" / "component" / "product-inventory-service" / "search"
+    d.mkdir(parents=True)
+    (d / "search_index.json").write_text(json.dumps(TECHDOCS))
+    return root
 
 
 def ctx_for(tmp_path, indexed, backstage=None, embedder=None):
@@ -106,9 +115,9 @@ def test_one_hit_per_ticket_and_filters(tmp_path, indexed):
     assert svc.index.search("   ") == []
 
 
-def test_catalog_and_techdocs_come_from_backstage_with_the_static_token(tmp_path, indexed):
+def test_catalog_comes_from_backstage_with_the_static_token_and_techdocs_from_the_published_files(tmp_path, indexed):
     seen = []
-    ctx, svc = ctx_for(tmp_path, indexed, backstage=fake_backstage(seen))
+    ctx, svc = ctx_for(tmp_path, indexed, backstage=fake_backstage(seen, write_techdocs(tmp_path / "site")))
     st = svc.refresh()
     assert st["skipped"] == {} and st["by_source"]["catalog"] == 2 and st["by_source"]["doc"] == 1   # "short" is dropped
     assert all(auth == "Bearer static-token" for _, auth in seen)
@@ -176,3 +185,25 @@ def test_the_engine_does_not_build_the_index_in_tests(tmp_path, monkeypatch):
     create_app(ctx)
     assert ctx.semantic.auto is False and ctx.semantic.index.docs == [] and not ctx.semantic.backstage.enabled
     assert "semantic-index" not in {t.name for t in threading.enumerate()}
+
+
+def test_entity_refs_and_summaries():
+    assert S.parse_entity_ref("catalog:component:default/x") == ("component", "default", "x")
+    assert S.parse_entity_ref("API:team-a/payments") == ("api", "team-a", "payments")
+    assert S.parse_entity_ref("product-inventory-service") == ("component", "default", "product-inventory-service")
+    assert S.parse_entity_ref("../etc/passwd") is None and S.parse_entity_ref("a b") is None
+    e = {**ENTITIES[0], "metadata": {**ENTITIES[0]["metadata"], "annotations": {
+        "backstage.io/techdocs-ref": "dir:.", "backstage.io/managed-by-location": "url:https://x", "secret-ish": "x"}}}
+    s = S.entity_summary(e)
+    assert s["ref"] == "catalog:component:default/product-inventory-service" and s["annotations"] == {"backstage.io/techdocs-ref": "dir:."}
+    assert s["relations"] == [{"type": "ownedBy", "target": "group:default/team-apex"}]
+
+
+def test_catalog_entity_endpoint(client):
+    c, ctx = client
+    assert c.get("/catalog/entity", params={"ref": "component:default/x"}).status_code == 503     # no token
+    ctx.semantic.backstage = fake_backstage()
+    r = c.get("/catalog/entity", params={"ref": "catalog:component:default/product-inventory-service"})
+    assert r.status_code == 200 and r.json()["spec"]["owner"] == "team-apex"
+    assert c.get("/catalog/entity", params={"ref": "component:default/nope"}).status_code == 404
+    assert c.get("/catalog/entity", params={"ref": "a/b/c"}).status_code == 400

@@ -99,6 +99,7 @@ changes models and budgets (those stay in the LiteLLM UI).
 | Tool | Answers |
 |---|---|
 | `semantic_search` | search by meaning across code, ticket runs, the Backstage catalog and TechDocs; each hit has a `ref` to cite |
+| `catalog_entity` | one Backstage catalog entity: owner, system, links, where its code and docs are, relations |
 | `find_code` | search classes, methods, endpoints, tables, events, tests by name or words |
 | `code_details` | where it is (GitHub link), what it uses and what uses it, test coverage, recent commits |
 | `what_breaks` | impact of a change (`modify`, `behavior`, `signature`, `remove`, `schema`, `add`): ranked components with the path that links each, services, endpoints, tables, events, tests to update / re-run / missing |
@@ -125,18 +126,21 @@ Backstage catalog and TechDocs sections. The embedding model runs locally (faste
 about 65 MB, downloaded once into `data/models`), so it costs nothing and needs no API key. Vectors are cached
 by text in `data/semantic_cache.npz`, so a refresh only embeds what changed. The index is built when the engine
 starts, again after `/index`, and every 15 minutes (`CI_SEMANTIC_REFRESH_S`). `CI_SEMANTIC=off` turns it off.
-The catalog and TechDocs are read with a Backstage static token (`CI_BACKSTAGE_TOKEN`, or
-`~/.ax-demo-secrets/backstage-engine.env`, which `scripts/start-backstage.sh` in ax-backstage creates). Without
-the token those two sources are skipped.
+The catalog is read with a Backstage static token that may only read the catalog (`CI_BACKSTAGE_TOKEN`, or
+`~/.ax-demo-secrets/backstage-engine.env`, which `scripts/start-backstage.sh` in ax-backstage creates). Without the
+token, the catalog is skipped. TechDocs search indexes are read from the folder Backstage's local publisher writes
+them to (`CI_TECHDOCS_DIR`). The TechDocs API, like Backstage's mcp-actions, asks the catalog on the caller's
+behalf, and Backstage does not pass a restricted token on.
 
-`GET /semantic/search?q=&k=&sources=code,run,catalog,doc` · `GET /semantic/status` · `POST /semantic/refresh`
+`GET /semantic/search?q=&k=&sources=code,run,catalog,doc` · `GET /semantic/status` · `POST /semantic/refresh` ·
+`GET /catalog/entity?ref=component:default/<name>`
 
 **The AI Assistant** (`POST /assistant/ask`) answers a question with clickable sources:
 
 1. Semantic search runs first, and its best hits go into the prompt.
-2. A short Claude session may look further, using at most 6 read-only MCP tools. These come from this engine's MCP
-   server (stdio) and Backstage's mcp-actions, limited to `get-catalog-entity` and `query-catalog-entities`. Built-in
-   tools and every other action (register, unregister, refresh, scaffolder) are denied by a PreToolUse hook.
+2. A short Claude session may look further, using at most 6 read-only tool calls from this engine's MCP server
+   (stdio), `catalog_entity` included. Built-in tools and anything else are denied by a PreToolUse hook. Backstage's
+   own mcp-actions is not used: it would need a token that could also register entities.
 3. The model cites `[[ref]]`. The engine turns each ref into a link to the GitHub line, the run, the catalog
    page or the TechDocs page. A ref that points at nothing, or a URL no tool returned, becomes plain text.
 

@@ -10,7 +10,7 @@ import pytest
 
 from changeintel import assistant as A, llm_gateway, semantic as S
 
-from .test_semantic import WordEmbedder, add_run, fake_backstage
+from .test_semantic import WordEmbedder, add_run
 
 
 class ScriptedAgent:
@@ -100,18 +100,16 @@ def test_only_read_only_tools_and_at_most_six_calls(ctx, monkeypatch, traces):
     assert [s["status"] for s in out["steps"]].count("denied") == 5
     cfg = agent.cfgs[0]
     assert not any("register" in t or "scaffolder" in t or "refresh" in t for t in cfg.allowed_tools)
-    assert set(cfg.mcp_servers) == {"ci"}                                        # no Backstage token: no catalog tools
+    assert set(cfg.mcp_servers) == {"ci"}
 
 
-def test_backstage_catalog_tools_only_with_a_token(ctx, monkeypatch):
-    servers, allowed = A.mcp_servers("assistant-x", "reva", fake_backstage())
-    assert servers["backstage"] == {"type": "http", "url": "http://backstage.test/api/mcp-actions/v1",
-                                    "headers": {"Authorization": "Bearer static-token"}}
-    assert [t for t in allowed if "backstage" in t] == ["mcp__backstage__get-catalog-entity",
-                                                         "mcp__backstage__query-catalog-entities"]
+def test_one_stdio_mcp_server_the_engines_own_read_only_tools(monkeypatch):
+    servers, allowed = A.mcp_servers("assistant-x", "reva")
+    assert set(servers) == {"ci"} and servers["ci"]["args"] == ["-m", "changeintel", "mcp"]
+    assert allowed == [f"mcp__ci__{t}" for t in A.CI_TOOLS] and "mcp__ci__catalog_entity" in allowed
     env = servers["ci"]["env"]
-    assert servers["ci"]["args"] == ["-m", "changeintel", "mcp"]
     assert env["CI_MCP_SESSION"] == "assistant-x" and env["CI_MCP_USER"] == "reva" and env["CI_MCP_TRACE_ENV"] == A.TRACE_ENV
+    assert not any("TOKEN" in k and "BACKSTAGE" in k for k in env)          # the Backstage token stays in the engine
 
 
 def test_sdk_options_have_no_built_in_tools_and_no_personal_settings():
