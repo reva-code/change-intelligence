@@ -29,6 +29,7 @@ import httpx
 URL = os.environ.get("CI_LITELLM_URL", "http://127.0.0.1:4000").rstrip("/")
 TEAM = os.environ.get("CI_LITELLM_TEAM", "change-intelligence")
 BUDGET_ID = os.environ.get("CI_LITELLM_BUDGET", "ci-ticket-run")
+ASSISTANT_BUDGET_ID = os.environ.get("CI_LITELLM_ASSISTANT_BUDGET", "ci-assistant-question")   # one AI Assistant answer
 SECRETS_FILE = Path(os.environ.get("CI_LITELLM_SECRETS", Path.home() / ".ax-demo-secrets" / "litellm.env"))
 KEYS_FILE = "llm_gateway_keys.json"        # run id -> virtual key secret (kept out of the run JSON the API returns)
 BUDGET_RE = __import__("re").compile(r"budget has been exceeded|budget_exceeded|ExceededBudget", __import__("re").I)
@@ -39,8 +40,10 @@ DEFAULT_MODELS = {
     "ci-analyst": "anthropic/claude-haiku-5-5", "ci-architect": "anthropic/claude-haiku-5-5",
     "ci-qa": "anthropic/claude-haiku-5-5", "ci-reviewer": "anthropic/claude-haiku-5-5",
     "ci-coder": "anthropic/claude-haiku-5-5", "ci-code-reviewer": "anthropic/claude-sonnet-5-5",
+    "ci-assistant": "anthropic/claude-haiku-5-5",
 }
 DEFAULT_BUDGET_USD = 2.60                  # the old analysis ($1.00) + Phase 2 ($1.60) caps, per run
+DEFAULT_ASSISTANT_BUDGET_USD = 0.25        # per AI Assistant question
 MAX_RUN_BUDGET_USD = float(os.environ.get("CI_MAX_RUN_BUDGET_USD", "10"))   # the most one run may be given from Backstage
 PRESETS_USD = (1.0, 5.0, 10.0)             # offered next to the budget's own amount
 
@@ -137,6 +140,10 @@ class Gateway:
         if not any(b.get("budget_id") == BUDGET_ID for b in budgets):
             self._req("POST", "/budget/new", json={"budget_id": BUDGET_ID, "max_budget": budget_usd})
             done.append(f"budget {BUDGET_ID} = ${budget_usd:.2f} per run")
+        if not any(b.get("budget_id") == ASSISTANT_BUDGET_ID for b in budgets):
+            self._req("POST", "/budget/new", json={"budget_id": ASSISTANT_BUDGET_ID,
+                                                    "max_budget": DEFAULT_ASSISTANT_BUDGET_USD})
+            done.append(f"budget {ASSISTANT_BUDGET_ID} = ${DEFAULT_ASSISTANT_BUDGET_USD:.2f} per question")
         teams = self._req("GET", "/team/list") or []
         team = next((t for t in teams if t.get("team_alias") == TEAM), None)
         if team is None:
@@ -234,6 +241,32 @@ class Gateway:
                 return out
             last = out
             time.sleep(min(3.0, self.log_wait_s / 4 or 0.01))
+
+    # ── per AI Assistant question ───────────────────────────────
+    def question_key(self, qid: str, user: str) -> str:
+        """A key for one question, limited to the amount of the budget `ci-assistant-question` (set in the UI).
+        It is blocked as soon as the answer is written (`block`), and never stored."""
+        rows = self._req("POST", "/budget/info", json={"budgets": [ASSISTANT_BUDGET_ID]}) or []
+        limit = next((b.get("max_budget") for b in rows if b.get("budget_id") == ASSISTANT_BUDGET_ID), None)
+        if limit is None:
+            raise GatewayError(f"LiteLLM budget '{ASSISTANT_BUDGET_ID}' is missing or has no amount; set it on the "
+                               "Budgets page or run: python -m changeintel gateway-setup")
+        k = self._req("POST", "/key/generate", json={
+            "key_alias": f"assistant · {user} · {qid}", "team_id": self.team_id(), "budget_id": ASSISTANT_BUDGET_ID,
+            "max_budget": float(limit), "models": ["ci-assistant"],
+            "metadata": {"app": "change-intelligence", "purpose": "ai-assistant", "user": user, "question": qid}})
+        return k["key"]
+
+    def key_env(self, secret: str, model: str) -> dict[str, str]:
+        return {"ANTHROPIC_BASE_URL": self.url, "ANTHROPIC_CUSTOM_HEADERS": f"x-litellm-api-key: Bearer {secret}",
+                "ANTHROPIC_SMALL_FAST_MODEL": model, "ANTHROPIC_DEFAULT_HAIKU_MODEL": model}
+
+    def key_spend(self, secret: str) -> float | None:
+        info = (self._req("GET", "/key/info", params={"key": secret}) or {}).get("info") or {}
+        return None if info.get("spend") is None else round(float(info["spend"]), 6)
+
+    def block(self, secret: str) -> None:
+        self._req("POST", "/key/block", json={"key": secret})
 
     def close(self, run: dict) -> None:
         """Block the run's key once the run is over (rejected, or its pull request is created)."""
