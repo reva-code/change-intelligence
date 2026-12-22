@@ -1,0 +1,19 @@
+# TechDocs for this repository: Backstage builds these pages and shows them under "View TechDocs" / the Docs tab
+# (annotation backstage.io/techdocs-ref in catalog-info.yaml). The overview is the README itself, pulled in by
+# docs/index.md, so there is only one copy to keep up to date.
+site_name: Change Intelligence
+site_description: Code graph, ticket impact analysis, plans, tests and pull requests for subscription-engine
+repo_url: https://github.com/reva-code/change-intelligence
+edit_uri: edit/main/docs/
+
+nav:
+  - Overview: index.md
+  - Backstage and Langfuse: backstage-and-langfuse.md
+
+plugins:
+  - techdocs-core
+
+markdown_extensions:
+  - pymdownx.snippets:
+      base_path: ["."]
+      check_paths: true

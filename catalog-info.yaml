@@ -13,6 +13,8 @@ metadata:
   annotations:
     github.com/project-slug: reva-code/change-intelligence
     backstage.io/source-location: url:https://github.com/reva-code/change-intelligence/tree/main/
+    # TechDocs: built from mkdocs.yml and docs/ in this repository ("View TechDocs" on the page)
+    backstage.io/techdocs-ref: dir:.
     # This repository is the Change Intelligence engine itself
     change-intel/role: engine
   links:
