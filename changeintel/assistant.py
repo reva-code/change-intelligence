@@ -67,6 +67,7 @@ Rules:
   search hits carry a `ref`; code from find_code / code_details / what_breaks is [[code:<id>]]; a run is
   [[run:<run id>]]; a catalog entity (catalog_entity gives its ref) is [[catalog:<kind>:<namespace>/<name>]].
   Optionally give a label: [[ref|label]]. Never write URLs or Markdown links yourself; refs become links.
+  Cite each source once, where it first supports a statement; do not repeat the same ref on every line.
 - Use at most {MAX_TOOL_CALLS} tool calls; start with what the search results already give you.
 - Answer in Markdown, short: a direct answer first, then the supporting detail as a few bullets."""
 
@@ -301,9 +302,11 @@ def ask(ctx, question: str, history: list[dict] | None = None, user: str = "unkn
         log.warning("assistant session failed: %s", e)
         res, error = AgentResult(False, ""), f"{type(e).__name__}: {str(e)[:300]}"
     finally:
+        spend = None
         if secret:
             try:
                 gw.block(secret)
+                spend = gw.key_spend(secret)        # what LiteLLM counted; Claude Code cannot price its model names
             except llm_gateway.GatewayError as e:
                 log.warning("could not block the question key: %s", e)
 
@@ -320,7 +323,8 @@ def ask(ctx, question: str, history: list[dict] | None = None, user: str = "unkn
              for s in rec.steps]
     out = {"id": qid, "session": session, "answer": answer, "citations": citations, "steps": steps,
            "search": [{k: h.get(k) for k in ("ref", "source", "kind", "title", "url", "score")} for h in hits],
-           "model": model, "cost_usd": round(res.cost_usd, 6), "seconds": round(time.time() - start, 1),
+           "model": model, "cost_usd": round(spend if spend else res.cost_usd, 6),
+           "cost_source": "litellm" if spend else "claude-code-estimate", "seconds": round(time.time() - start, 1),
            "error": error, "budget_exceeded": bool(llm_gateway.budget_exceeded(res.text))}
     _trace(out, question, user, start, rec.steps, history or [])
     return out

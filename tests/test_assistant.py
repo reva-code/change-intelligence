@@ -85,6 +85,7 @@ def test_the_question_is_searched_first_and_sources_become_links(ctx, monkeypatc
     assert [c["ref"] for c in out["citations"]] == [f"code:{pid}", "run:r1", "catalog:component:default/product-inventory-service"]
     assert out["steps"] == [{"tool": "code_details", "input": {"node": "ProductService.patch"}, "status": "ok", "ms": out["steps"][0]["ms"]}]
     assert out["error"] is None and out["cost_usd"] == 0.0123 and out["model"] == A.DIRECT_MODEL
+    assert out["cost_source"] == "claude-code-estimate"
 
 
 def test_only_read_only_tools_and_at_most_six_calls(ctx, monkeypatch, traces):
@@ -183,6 +184,13 @@ def test_each_question_gets_its_own_limited_key_that_is_blocked_after(ctx, monke
     assert cfg.model == "ci-assistant" and cfg.max_budget_usd is None
     assert cfg.env["ANTHROPIC_CUSTOM_HEADERS"] == f"x-litellm-api-key: Bearer {secret}"
     assert not (gw.data_dir / llm_gateway.KEYS_FILE).exists()                # never stored
+    assert out["cost_source"] == "claude-code-estimate"                       # nothing logged yet in the fake
+    install(monkeypatch, ScriptedAgent("ok"))
+    orig = gw.question_key
+    monkeypatch.setattr(gw, "question_key", lambda q, u: (orig(q, u), fake.spend_logs.append(
+        {"api_key": list(fake.keys)[-1], "session_id": "s", "spend": 0.003}))[0])
+    out2 = A.ask(ctx, "again", [], user="reva")
+    assert out2["cost_usd"] == 0.003 and out2["cost_source"] == "litellm"
 
 
 def test_the_key_is_blocked_even_when_the_session_fails(ctx, monkeypatch, gateway, traces):
