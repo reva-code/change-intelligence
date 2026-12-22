@@ -87,8 +87,8 @@ def gateway(monkeypatch, tmp_path):
 def test_setup_creates_what_is_missing_and_never_changes_what_exists(gateway):
     gw, fake = gateway
     assert fake.models["ci-coder"] == "anthropic/claude-haiku-5-5"
-    assert fake.models["ci-code-reviewer"] == "anthropic/claude-sonnet-5-5" and len(fake.models) == 8
-    assert fake.budgets == {"ci-ticket-run": 2.60}
+    assert fake.models["ci-code-reviewer"] == "anthropic/claude-sonnet-5-5" and len(fake.models) == 9
+    assert fake.budgets == {"ci-ticket-run": 2.60, "ci-assistant-question": 0.25}
     assert set(fake.teams[0]["models"]) == set(llm_gateway.DEFAULT_MODELS)
     fake.models["ci-coder"] = "anthropic/claude-sonnet-5-5"               # someone changed it in the UI
     fake.budgets["ci-ticket-run"] = 5.0

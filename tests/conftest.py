@@ -173,6 +173,9 @@ def no_real_claude(monkeypatch, tmp_path_factory):
     """Tests must never call the real claude CLI (it spends the user's subscription), never send anything to
     Langfuse and never read the real SDK transcripts."""
     monkeypatch.setenv("CI_LANGFUSE", "off")
+    monkeypatch.setenv("CI_SEMANTIC", "off")          # no background index build (or model download) in tests
+    monkeypatch.delenv("CI_BACKSTAGE_TOKEN", raising=False)     # ...and never the real Backstage token
+    monkeypatch.setenv("CI_BACKSTAGE_ENV_FILE", str(tmp_path_factory.mktemp("secrets") / "none.env"))
     monkeypatch.setenv("CI_TRANSCRIPTS_DIR", str(tmp_path_factory.mktemp("transcripts")))
     import subprocess as sp
     real = sp.run

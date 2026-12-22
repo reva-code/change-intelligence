@@ -53,6 +53,11 @@ class FakeEngine:
                 "endpoints": [{"name": "POST /product/{}/pause"}], "tables": [], "events": [], "externals": [], "files": ["inv/P.java"],
                 "tests": {"update": [{"name": "ProductServiceTest.t"}], "rerun": [], "missing": [{"name": "ProductController.pauseProduct"}]},
                 "contract_warnings": []}})
+        if p == "/semantic/search":
+            assert q["q"] == "stop pausing too often" and q["sources"] == "code,run" and q["k"] == "5"
+            return httpx.Response(200, json=[{"ref": f"code:{SVC_PAUSE}", "source": "code", "kind": "method",
+                                              "title": "ProductService.pauseProduct", "url": "https://gh/P.java#L10",
+                                              "score": 0.71, "snippet": "pauses a product", "module": "inv", "ticket": None}])
         if p == "/runs":
             return httpx.Response(200, json=[{**RUN, "id": "r1"}, {**RUN, "id": "r0", "ticket_id": "15"}])
         if p == "/runs/r1":
@@ -79,7 +84,7 @@ def engine(monkeypatch):
 
 def test_every_tool_is_read_only():
     tools = asyncio.run(M.mcp.list_tools())
-    assert {t.name for t in tools} == {"find_code", "code_details", "what_breaks", "tests_covering", "repo_overview",
+    assert {t.name for t in tools} == {"semantic_search", "catalog_entity", "find_code", "code_details", "what_breaks", "tests_covering", "repo_overview",
                                       "list_runs", "run_summary", "run_document"}
     assert all(t.annotations.readOnlyHint and not t.annotations.destructiveHint for t in tools)
 
@@ -198,7 +203,7 @@ def test_traces_go_to_their_own_langfuse_environment():
 # ── what Backstage shows ──────────────────────────────────────────────
 def test_describe_lists_every_tool_with_inputs_an_example_and_how_to_connect():
     d = asyncio.run(M.describe())
-    assert d["read_only"] and len(d["tools"]) == 8 and all(t["example"] for t in d["tools"])
+    assert d["read_only"] and len(d["tools"]) == 10 and all(t["example"] for t in d["tools"])
     wb = next(t for t in d["tools"] if t["name"] == "what_breaks")
     assert wb["inputs"] == [
         {"name": "nodes", "type": "list of strings", "required": True, "default": None, "options": None},
@@ -246,6 +251,12 @@ def test_api_shows_the_tools_even_when_langfuse_is_down(tmp_path, monkeypatch):
     assert client.get("/mcp").status_code == 401
     monkeypatch.setattr(L, "mcp_usage", lambda: (_ for _ in ()).throw(L.LangfuseUnavailable("Langfuse is not configured")))
     d = client.get("/mcp", headers={"x-ci-token": "s3cret"}).json()
-    assert len(d["tools"]) == 8 and d["usage"] is None and d["usage_error"] == "Langfuse is not configured"
+    assert len(d["tools"]) == 10 and d["usage"] is None and d["usage_error"] == "Langfuse is not configured"
     monkeypatch.setattr(L, "mcp_usage", lambda: {"calls": 7})
     assert client.get("/mcp", headers={"x-ci-token": "s3cret"}).json()["usage"] == {"calls": 7}
+
+
+def test_semantic_search_passes_the_filters_and_keeps_the_cite_ref(engine):
+    hits = M.semantic_search("stop pausing too often", sources=["code", "run"], limit=5)
+    assert hits == [{"ref": f"code:{SVC_PAUSE}", "source": "code", "kind": "method", "title": "ProductService.pauseProduct",
+                     "url": "https://gh/P.java#L10", "score": 0.71, "snippet": "pauses a product", "module": "inv"}]

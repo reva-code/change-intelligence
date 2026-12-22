@@ -108,6 +108,13 @@ class BaselineIn(BaseModel):
     modules: list[str]
 
 
+class AskIn(BaseModel):
+    question: str
+    history: list[dict] = []            # earlier turns of this conversation: [{role: user|assistant, content}]
+    user: str = "unknown"               # who asks (the signed-in Backstage user); for traces and the key alias
+    conversation: str | None = None     # groups the questions of one conversation into one Langfuse session
+
+
 class IndexIn(BaseModel):
     force_full: bool = False
     sync: bool = True
@@ -125,6 +132,14 @@ def create_app(ctx: Context | None = None) -> FastAPI:
     def auth(x_ci_token: str | None = Header(default=None)):
         if ctx.s.token and x_ci_token != ctx.s.token:
             raise HTTPException(401, "bad service token")
+
+    # semantic search (for the AI Assistant): built in the background so start-up stays fast
+    if getattr(ctx, "semantic", None) is None:
+        from .semantic import SemanticService
+        ctx.semantic = SemanticService(ctx)
+        ctx.semantic.auto = os.environ.get("CI_SEMANTIC", "on").lower() not in ("off", "0", "false")
+        if ctx.semantic.auto:
+            ctx.semantic.start(every_s=float(os.environ.get("CI_SEMANTIC_REFRESH_S", "900")))
 
     # ── dashboards (Grafana): Prometheus metrics and flat read-only rows ──
     from . import metrics as metrics_mod, reporting
@@ -195,7 +210,58 @@ def create_app(ctx: Context | None = None) -> FastAPI:
         with ctx._index_lock:
             if body.sync:
                 ctx.repo.sync()
-            return ctx.indexer.index(force_full=body.force_full)
+            out = ctx.indexer.index(force_full=body.force_full)
+        if getattr(ctx.semantic, "auto", False):           # the code changed: re-embed what changed
+            threading.Thread(target=ctx.semantic.refresh, name="semantic-after-index", daemon=True).start()
+        return out
+
+    # ── semantic search and the AI Assistant ────────────────────
+    @app.get("/semantic/search", dependencies=[Depends(auth)])
+    def semantic_search(q: str, k: int = 8, sources: str | None = None, kinds: str | None = None,
+                        min_score: float = 0.0):
+        if not ctx.semantic.index.docs:
+            raise HTTPException(503, "the semantic index is still being built; try again in a minute")
+        split = lambda v: [x.strip() for x in v.split(",") if x.strip()] if v else None
+        return ctx.semantic.index.search(q, k=max(1, min(k, 50)), sources=split(sources), kinds=split(kinds),
+                                         min_score=min_score)
+
+    @app.get("/semantic/status", dependencies=[Depends(auth)])
+    def semantic_status():
+        return ctx.semantic.status()
+
+    @app.post("/semantic/refresh", dependencies=[Depends(auth)])
+    def semantic_refresh():
+        return ctx.semantic.refresh()
+
+    @app.get("/catalog/entity", dependencies=[Depends(auth)])
+    def catalog_entity(ref: str):
+        """One Backstage catalog entity, read with the engine's read-only token."""
+        from .semantic import entity_summary, parse_entity_ref
+        import httpx
+        parsed = parse_entity_ref(ref)
+        if parsed is None:
+            raise HTTPException(400, "ref must look like component:default/name")
+        bs = ctx.semantic.backstage
+        if not bs.enabled:
+            raise HTTPException(503, "no Backstage token (CI_BACKSTAGE_TOKEN); start Backstage with scripts/start-backstage.sh")
+        try:
+            e = bs.entity(*parsed)
+        except httpx.HTTPError as err:
+            raise HTTPException(503, f"Backstage is not reachable: {err}") from err
+        if e is None:
+            raise HTTPException(404, f"no catalog entity {parsed[0]}:{parsed[1]}/{parsed[2]}")
+        return entity_summary(e)
+
+    @app.post("/assistant/ask", dependencies=[Depends(auth)])
+    def assistant_ask(body: AskIn):
+        from .assistant import AssistantError, ask
+        if not body.question.strip():
+            raise HTTPException(400, "empty question")
+        try:
+            return ask(ctx, body.question.strip()[:2000], body.history[-10:], body.user[:100],
+                       (body.conversation or "")[:40] or None)
+        except AssistantError as e:
+            raise HTTPException(e.status, str(e)) from e
 
     @app.get("/repo", dependencies=[Depends(auth)])
     def repo():

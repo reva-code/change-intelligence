@@ -199,7 +199,7 @@ def test_agent_setup_models_skills_and_isolation(indexed, tmp_path):
     assert sonnet == ["code-reviewer"]
     from changeintel.llm_gateway import DEFAULT_MODELS        # ...and what gateway-setup creates in LiteLLM
     assert sorted(n for n, m in DEFAULT_MODELS.items() if "haiku" not in m) == ["ci-code-reviewer"]
-    assert set(DEFAULT_MODELS) == {load_agent(p.stem).model for p in AGENTS_DIR.glob("*.md") if p.stem != "README"}
+    assert set(DEFAULT_MODELS) - {"ci-assistant"} == {load_agent(p.stem).model for p in AGENTS_DIR.glob("*.md") if p.stem != "README"}
     assert agents["analyst"].prompt.startswith("You are the Analyst")              # instructions come from agents/analyst.md
     assert all(a.background is False for a in agents.values())            # foreground: the orchestrator waits
     assert spec.max_budget_usd <= 1.0

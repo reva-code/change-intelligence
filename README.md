@@ -98,6 +98,8 @@ changes models and budgets (those stay in the LiteLLM UI).
 
 | Tool | Answers |
 |---|---|
+| `semantic_search` | search by meaning across code, ticket runs, the Backstage catalog and TechDocs; each hit has a `ref` to cite |
+| `catalog_entity` | one Backstage catalog entity: owner, system, links, where its code and docs are, relations |
 | `find_code` | search classes, methods, endpoints, tables, events, tests by name or words |
 | `code_details` | where it is (GitHub link), what it uses and what uses it, test coverage, recent commits |
 | `what_breaks` | impact of a change (`modify`, `behavior`, `signature`, `remove`, `schema`, `add`): ranked components with the path that links each, services, endpoints, tables, events, tests to update / re-run / missing |
@@ -115,6 +117,37 @@ claude mcp add --scope user change-intel --env PYTHONPATH=$PWD --env CI_URL=http
 
 The engine must be running (`python -m changeintel serve`). The engine's own agents do not see this server
 (`strict_mcp_config`); they keep their in-process tools.
+
+## Semantic search and the AI Assistant (Backstage "AI Assistant" page)
+
+**Semantic search** finds things by meaning rather than exact words ("stop customers pausing too often" finds
+`ProductService.pauseProduct` and ticket 14's run). It covers four sources: the code graph, ticket runs, the
+Backstage catalog and TechDocs sections. The embedding model runs locally (fastembed, `BAAI/bge-small-en-v1.5`,
+about 65 MB, downloaded once into `data/models`), so it costs nothing and needs no API key. Vectors are cached
+by text in `data/semantic_cache.npz`, so a refresh only embeds what changed. The index is built when the engine
+starts, again after `/index`, and every 15 minutes (`CI_SEMANTIC_REFRESH_S`). `CI_SEMANTIC=off` turns it off.
+The catalog is read with a Backstage static token that may only read the catalog (`CI_BACKSTAGE_TOKEN`, or
+`~/.ax-demo-secrets/backstage-engine.env`, which `scripts/start-backstage.sh` in ax-backstage creates). Without the
+token, the catalog is skipped. TechDocs search indexes are read from the folder Backstage's local publisher writes
+them to (`CI_TECHDOCS_DIR`). The TechDocs API, like Backstage's mcp-actions, asks the catalog on the caller's
+behalf, and Backstage does not pass a restricted token on.
+
+`GET /semantic/search?q=&k=&sources=code,run,catalog,doc` · `GET /semantic/status` · `POST /semantic/refresh` ·
+`GET /catalog/entity?ref=component:default/<name>`
+
+**The AI Assistant** (`POST /assistant/ask`) answers a question with clickable sources:
+
+1. Semantic search runs first, and its best hits go into the prompt.
+2. A short Claude session may look further, using at most 6 read-only tool calls from this engine's MCP server
+   (stdio), `catalog_entity` included. Built-in tools and anything else are denied by a PreToolUse hook. Backstage's
+   own mcp-actions is not used: it would need a token that could also register entities.
+3. The model cites `[[ref]]`. The engine turns each ref into a link to the GitHub line, the run, the catalog
+   page or the TechDocs page. A ref that points at nothing, or a URL no tool returned, becomes plain text.
+
+Each question gets its own LiteLLM key on the model `ci-assistant`, limited by the budget `ci-assistant-question`
+($0.25 by default; change it in the UI). The key is blocked once the answer is written. Nothing is stored:
+follow-up questions send the conversation along. Each question is one Langfuse trace (environment
+`change-intelligence-assistant`) with its tool calls. The MCP server's own traces join the same session.
 
 ## Observability: Langfuse, per ticket
 
@@ -226,7 +259,8 @@ subscribers are registered at runtime and appear as one external node.
 
 ```bash
 uv venv --python 3.12 --managed-python .venv
-uv pip install --python .venv/bin/python fastapi 'uvicorn[standard]' tree-sitter tree-sitter-java pyyaml pydantic httpx pytest
+uv pip install --python .venv/bin/python fastapi 'uvicorn[standard]' tree-sitter tree-sitter-java pyyaml pydantic httpx pytest \
+  claude-agent-sdk mcp numpy fastembed
 
 .venv/bin/python -m changeintel index                     # clone + build/update the graph
 .venv/bin/python -m changeintel baseline product-inventory-service product-usage-service communication-service

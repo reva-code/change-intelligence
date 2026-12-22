@@ -56,6 +56,8 @@ logging.getLogger("httpx").setLevel(logging.WARNING)   # no per-request log line
 
 # What each tool is for, in a question a developer would ask (shown in Backstage).
 EXAMPLES = {
+    "semantic_search": "How do we stop a customer from pausing too often?",
+    "catalog_entity": "Who owns product-inventory-service and what does it depend on?",
     "find_code": "Where is the code that pauses a product?",
     "code_details": "Show me ProductService: what it calls, who calls it, is it tested?",
     "what_breaks": "What breaks if I change the signature of ProductService.pauseProduct?",
@@ -72,8 +74,10 @@ class EngineError(RuntimeError):
 
 
 # ── tracing (Langfuse) ────────────────────────────────────────────────
-TRACE_ENV = "change-intelligence-mcp"
-SESSION = f"mcp-{time.strftime('%Y%m%d-%H%M')}-{uuid.uuid4().hex[:6]}"   # one MCP process = one Claude Code session
+# The AI Assistant starts this server per question and sets these, so its tool calls land in the question's session.
+TRACE_ENV = os.environ.get("CI_MCP_TRACE_ENV") or "change-intelligence-mcp"
+SESSION = os.environ.get("CI_MCP_SESSION") or f"mcp-{time.strftime('%Y%m%d-%H%M')}-{uuid.uuid4().hex[:6]}"   # one MCP process = one Claude Code session
+USER = os.environ.get("CI_MCP_USER") or getpass.getuser()
 _engine_calls: contextvars.ContextVar[list | None] = contextvars.ContextVar("engine_calls", default=None)
 _sink = None            # where finished traces go: a background sender, or a list in the tests
 
@@ -151,7 +155,7 @@ def _size(out) -> int:
 
 def _observations(tool: str, args: dict, out, err, start: float, end: float, calls: list[dict]) -> list:
     trace_id, root = uuid.uuid4().hex, uuid.uuid4().hex[:16]
-    common = {"session": SESSION, "user": getpass.getuser(), "environment": TRACE_ENV}
+    common = {"session": SESSION, "user": USER, "environment": TRACE_ENV}
     meta = {"source": "mcp", "tool": tool, "duration_ms": round((end - start) * 1000), "engine_requests": len(calls),
             "result_items": _size(out), "engine": URL}
     obs = [tracing.Obs(id=root, trace_id=trace_id, parent=None, name=tool, type="tool", start=start, end=end,
@@ -223,6 +227,32 @@ def _resolve(name: str) -> str:
 def _short(n: dict, *extra: str) -> dict:
     keep = ("id", "kind", "name", "module", "file", "line", "level", "score", *extra)
     return {k: n[k] for k in keep if n.get(k) not in (None, "", [])}
+
+
+# ── search by meaning ─────────────────────────────────────────────────
+Source = Literal["code", "run", "catalog", "doc"]
+
+
+@mcp.tool(annotations=READ_ONLY)
+@traced
+def semantic_search(query: str, sources: list[Source] | None = None, limit: int = 8) -> list[dict]:
+    """Search by meaning, not exact words, across the subscription-engine code (classes, methods, endpoints, tables,
+    events, tests), ticket analysis runs, the Backstage catalog (services, APIs, systems, teams, repositories) and
+    TechDocs pages. Each hit has a `ref` (cite it as [[ref]]), a title, a link, a score (0-1) and a snippet.
+    Start here when the question is in plain words; then use code_details / what_breaks / run_summary for detail."""
+    hits = _get("/semantic/search", q=query, k=max(1, min(limit, 20)),
+                sources=",".join(sources) if sources else None)
+    return [{k: h[k] for k in ("ref", "source", "kind", "title", "url", "score", "snippet", "module", "file", "ticket")
+             if h.get(k) not in (None, "")} for h in hits]
+
+
+@mcp.tool(annotations=READ_ONLY)
+@traced
+def catalog_entity(ref: str) -> dict:
+    """One Backstage catalog entity: description, owner, system, lifecycle, links, where its code and docs are, and
+    its relations (dependsOn, providesApi, ownedBy, ...). `ref` is kind:namespace/name, e.g.
+    component:default/product-inventory-service, or a `catalog:` ref from semantic_search."""
+    return _get("/catalog/entity", ref=ref)
 
 
 # ── the code ──────────────────────────────────────────────────────────
