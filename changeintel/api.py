@@ -257,11 +257,38 @@ def create_app(ctx: Context | None = None) -> FastAPI:
         from .assistant import AssistantError, ask
         if not body.question.strip():
             raise HTTPException(400, "empty question")
+        question, conv = body.question.strip()[:2000], (body.conversation or "")[:40] or None
         try:
-            return ask(ctx, body.question.strip()[:2000], body.history[-10:], body.user[:100],
-                       (body.conversation or "")[:40] or None)
+            out = ask(ctx, question, body.history[-10:], body.user[:100], conv)
         except AssistantError as e:
             raise HTTPException(e.status, str(e)) from e
+        if conv:
+            history().add(body.user[:100], conv, question, out)
+        return out
+
+    # each person's own conversations (the Backstage backend passes the signed-in user; it never lets one name another)
+    def history():
+        if getattr(ctx, "assistant_history", None) is None:
+            from .assistant_history import History
+            ctx.assistant_history = History(ctx.store)
+        return ctx.assistant_history
+
+    @app.get("/assistant/conversations", dependencies=[Depends(auth)])
+    def conversations(user: str):
+        return history().list(user[:100])
+
+    @app.get("/assistant/conversations/{cid}", dependencies=[Depends(auth)])
+    def conversation(cid: str, user: str):
+        c = history().get(user[:100], cid)
+        if c is None:
+            raise HTTPException(404, "no such conversation (or it is older than the history keeps)")
+        return c
+
+    @app.delete("/assistant/conversations/{cid}", dependencies=[Depends(auth)])
+    def delete_conversation(cid: str, user: str):
+        if not history().delete(user[:100], cid):
+            raise HTTPException(404, "no such conversation")
+        return {"deleted": cid}
 
     @app.get("/repo", dependencies=[Depends(auth)])
     def repo():
