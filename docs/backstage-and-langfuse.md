@@ -5,7 +5,7 @@ queries behind the cost pages, written so they can be reused in another project.
 
 - Backstage code: [reva-code/ax-backstage](https://github.com/reva-code/ax-backstage), branch `change-intelligence-plugins`
 - Engine code (Python): this repo
-- Standalone Langfuse queries: [`examples/langfuse_queries.py`](../examples/langfuse_queries.py)
+- Standalone Langfuse queries: [`examples/langfuse_queries.py`](https://github.com/reva-code/change-intelligence/blob/main/examples/langfuse_queries.py)
 
 ---
 
@@ -134,7 +134,7 @@ exposed as `GET /langfuse/overview`, `/langfuse/sessions/{ticket}`, `/langfuse/t
 
 ### Reusing them in another project
 
-[`examples/langfuse_queries.py`](../examples/langfuse_queries.py) has each query as a plain function with
+[`examples/langfuse_queries.py`](https://github.com/reva-code/change-intelligence/blob/main/examples/langfuse_queries.py) has each query as a plain function with
 comments, standard library only:
 
 ```bash
